@@ -11,10 +11,13 @@ func DisassembleChunk(chunk *Chunk, name string) {
 
 func DisassembleInstruction(chunk *Chunk, offset int) int {
 	fmt.Printf("%04d ", offset)
-	if offset > 0 && chunk.Lines[offset] == chunk.Lines[offset-1] {
+	// Callers supply valid instruction offsets; at zero, the previous line is unused.
+	line, _ := chunk.GetLine(offset)
+	previousLine, _ := chunk.GetLine(offset - 1)
+	if offset > 0 && line == previousLine {
 		fmt.Print("   | ")
 	} else {
-		fmt.Printf("%4d ", chunk.Lines[offset])
+		fmt.Printf("%4d ", line)
 	}
 	instruction := chunk.Code[offset]
 	switch instruction {

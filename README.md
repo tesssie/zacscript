@@ -1,7 +1,7 @@
 # Zacscript: Chapter 14, step 1
 
-We now hand-build and disassemble a constant instruction, including its value and source line. We do not execute instructions yet.
-Follow [Crafting Interpreters, Chapter 14](https://craftinginterpreters.com/chunks-of-bytecode.html), through section 14.6.1, alongside this small Go adaptation. No Part II implementation is required.
+We now hand-build and disassemble a constant instruction, including its value and source line, and compress consecutive source-line entries into runs. We do not execute instructions yet.
+Follow [Crafting Interpreters, Chapter 14](https://craftinginterpreters.com/chunks-of-bytecode.html), through section 14.6.1 and challenge 1, alongside this small Go adaptation. No Part II implementation is required.
 
 ## Before running: make a prediction
 
@@ -21,9 +21,14 @@ const OpConstant byte = 1
 An **opcode** is a number identifying an operation. These are our spellings of the book's `OP_RETURN` and `OP_CONSTANT`. A Go `byte` is an unsigned 8-bit integer, with values from 0 to 255. We keep return as explicit 0 and assign constant explicit 1. The byte stores the number, not the name or its letters.
 
 ```go
+type LineRun struct {
+	Line  int
+	Count int
+}
+
 type Chunk struct {
 	Code      []byte
-	Lines     []int
+	Lines     []LineRun
 	Constants ValueArray
 }
 ```
@@ -33,11 +38,16 @@ A **chunk** holds bytecode. `struct` groups fields together. `[]byte` is a slice
 ```go
 func (c *Chunk) Write(b byte, line int) {
 	c.Code = append(c.Code, b)
-	c.Lines = append(c.Lines, line)
+	last := len(c.Lines) - 1
+	if last >= 0 && c.Lines[last].Line == line {
+		c.Lines[last].Count++
+	} else {
+		c.Lines = append(c.Lines, LineRun{Line: line, Count: 1})
+	}
 }
 ```
 
-This is a method: call it with `chunk.Write(...)`. `b byte` is the byte argument; `line int` is its source line. `c *Chunk` lets it update the original chunk, rather than a copy. `append` adds an element, growing the underlying storage when necessary. We must assign each returned slice back to its field.
+This is a method: call it with `chunk.Write(...)`. `b byte` is the byte argument; `line int` is its source line. `c *Chunk` lets it update the original chunk, rather than a copy. `append` adds an element, growing the underlying storage when necessary. We must assign each returned slice back to its field. Every call appends bytecode, but the line metadata either extends the last run or starts a new one.
 
 `var chunk Chunk` creates an empty, usable chunk. Its slice starts as `nil`, with length and capacity zero; appending to it works. We therefore do not need the book's `initChunk()` or manual allocation/free functions for this adaptation. Go's GC handles memory initially. A custom managed heap and mark-and-sweep collector remain possible later; Go does not prevent building them. We do not assume Go uses the book's exact capacity-growth policy.
 
@@ -73,9 +83,19 @@ Storage alone does not load a value. The next step connects an instruction to on
 
 ## Section 14.6: preserve source lines for every byte
 
-`Lines []int` parallels `Code []byte`. Every `Write(b, line)` appends to both, including operand bytes. `main` uses the book's placeholder source line 123 for all three bytes. There is no source parser yet.
+The original section used `Lines []int` parallel to `Code []byte`, recording a line for every byte including operands. Challenge 1 below replaces that representation while preserving the association. `main` still uses the book's placeholder source line 123 for all three bytes. There is no source parser yet.
 
-The disassembler prints `Lines[offset]` after the byte offset. If this line matches `Lines[offset-1]` and the offset is greater than zero, it prints `|` instead. This compares adjacent bytes, including operands, exactly as in the book. It does not change how many bytes an instruction occupies.
+The disassembler now uses `GetLine(offset)` and `GetLine(offset-1)`. It prints `|` when the two lines match and the offset is greater than zero. This still compares adjacent bytes, including operands, exactly as in the book. It does not change how many bytes an instruction occupies.
+
+## Challenge 1: run-length encode the line metadata
+
+`Lines []LineRun` stores pairs of `Line` and `Count`. Count means consecutive **byte positions**, not instructions. Our three-byte main chunk now has one run, `{Line: 123, Count: 3}`, while its bytecode remains `[1, 0, 0]`.
+
+`Write` merges only with the last run when its line matches. A source line returning after another line starts a separate run: lines `[7, 7, 7, 19, 7, 7]` become runs `{7, 3}`, `{19, 1}`, `{7, 2}`. We do not combine nonadjacent occurrences.
+
+`GetLine(offset int) (int, bool)` adds run counts until the accumulated end is greater than the requested byte offset. Run ends are exclusive: a run of count 3 covers offsets 0, 1, and 2, not 3. Empty chunks, negative offsets, and offsets at or past `len(Code)` return `(0, false)`; valid lookups return `(line, true)`. The flag distinguishes failure from a stored line value of zero. Disassembly continues to require a valid instruction offset and metadata produced by `Write`.
+
+The trade-off is lookup time of \(O(r)\) for \(r\) runs instead of the old \(O(1)\) array lookup. Each run stores **two ints** rather than one int per byte. Long same-line runs can save space, but one-byte runs use more space and two-byte runs use the same number of ints, before slice capacity and allocation overhead. Compression is not guaranteed to reduce memory for every chunk. The instruction bytes, constant pool, and disassembler output are unchanged.
 
 ## Run and check
 
@@ -102,10 +122,10 @@ The test checks that a new chunk is empty and that writes preserve all bytes in 
 
 `debug_test.go` uses Go's executable example tests: `go test` compares their printed output against the `// Output:` comments. They check empty chunks, mixed instructions, unknown bytes, nonzero constant indexes and byte offsets, two-byte constant advancement, and changed/repeated source lines. A deliberately different operand-line entry tests comparison with the previous byte rather than the previous opcode.
 
-The storage tests check empty zero values, ordered values including a duplicate, returned indexes, byte/line alignment through 1,200 writes and slice growth, and constants coexisting with bytecode and line metadata.
+The storage tests check empty zero values, ordered values including a duplicate, returned indexes, exact runs and every line lookup through 1,200 writes and slice growth, and constants coexisting with bytecode and line metadata. A smaller case checks same-line merging, a line returning as a separate run, every run boundary, a stored zero line, and invalid offsets.
 
 ## Your turn: check your understanding
 
-Why does the output show offset `0002` beside `OpReturn`, but `|` in its source-line column?
+In the runs `{7, 3}`, `{19, 1}`, `{7, 2}`, which source lines should `GetLine(2)` and `GetLine(3)` return? Why must the two runs for line 7 remain separate?
 
-Stop here, after section 14.6.1. No Chapter 15 VM, line compression, long-constant challenge, scanner, parser, or Zacscript extensions are implemented yet.
+Stop here, after Chapter 14 challenge 1. No Chapter 15 VM, long-constant challenge, scanner, parser, or Zacscript extensions are implemented yet.

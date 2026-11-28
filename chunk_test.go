@@ -23,8 +23,45 @@ func TestChunkWrite(t *testing.T) {
 	if !bytes.Equal(chunk.Code, want) {
 		t.Fatalf("stored bytes = %v, want %v", chunk.Code, want)
 	}
-	if !slices.Equal(chunk.Lines, wantLines) {
-		t.Fatalf("stored lines = %v, want %v", chunk.Lines, wantLines)
+	wantRuns := slices.Repeat([]LineRun{{Line: 7, Count: 2}, {Line: 19, Count: 1}}, 400)
+	if !slices.Equal(chunk.Lines, wantRuns) {
+		t.Fatalf("stored runs = %v, want %v", chunk.Lines, wantRuns)
+	}
+	for offset, wantLine := range wantLines {
+		if line, ok := chunk.GetLine(offset); !ok || line != wantLine {
+			t.Fatalf("GetLine(%d) = (%d, %t), want (%d, true)", offset, line, ok, wantLine)
+		}
+	}
+}
+
+func TestChunkLineRuns(t *testing.T) {
+	var chunk Chunk
+	if line, ok := chunk.GetLine(0); ok || line != 0 {
+		t.Fatalf("empty GetLine(0) = (%d, %t), want (0, false)", line, ok)
+	}
+
+	wantLines := []int{7, 7, 7, 19, 7, 7, 0}
+	for _, line := range wantLines {
+		chunk.Write(OpReturn, line)
+	}
+	wantRuns := []LineRun{
+		{Line: 7, Count: 3},
+		{Line: 19, Count: 1},
+		{Line: 7, Count: 2},
+		{Line: 0, Count: 1},
+	}
+	if !slices.Equal(chunk.Lines, wantRuns) {
+		t.Fatalf("stored runs = %v, want %v", chunk.Lines, wantRuns)
+	}
+	for offset, wantLine := range wantLines {
+		if line, ok := chunk.GetLine(offset); !ok || line != wantLine {
+			t.Fatalf("GetLine(%d) = (%d, %t), want (%d, true)", offset, line, ok, wantLine)
+		}
+	}
+	for _, offset := range []int{-1, len(wantLines), len(wantLines) + 1} {
+		if line, ok := chunk.GetLine(offset); ok || line != 0 {
+			t.Fatalf("GetLine(%d) = (%d, %t), want (0, false)", offset, line, ok)
+		}
 	}
 }
 
@@ -53,8 +90,8 @@ func TestChunkAddConstant(t *testing.T) {
 	if !bytes.Equal(chunk.Code, wantCode) {
 		t.Fatalf("stored bytes = %v, want %v", chunk.Code, wantCode)
 	}
-	wantLines := []int{100, 101, 102}
-	if !slices.Equal(chunk.Lines, wantLines) {
-		t.Fatalf("stored lines = %v, want %v", chunk.Lines, wantLines)
+	wantRuns := []LineRun{{Line: 100, Count: 1}, {Line: 101, Count: 1}, {Line: 102, Count: 1}}
+	if !slices.Equal(chunk.Lines, wantRuns) {
+		t.Fatalf("stored runs = %v, want %v", chunk.Lines, wantRuns)
 	}
 }
