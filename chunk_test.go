@@ -23,9 +23,14 @@ func TestChunkWrite(t *testing.T) {
 	if !bytes.Equal(chunk.Code, want) {
 		t.Fatalf("stored bytes = %v, want %v", chunk.Code, want)
 	}
-	wantRuns := slices.Repeat([]LineRun{{Line: 7, Count: 2}, {Line: 19, Count: 1}}, 400)
-	if !slices.Equal(chunk.Lines, wantRuns) {
-		t.Fatalf("stored runs = %v, want %v", chunk.Lines, wantRuns)
+	var wantEntries []LineEntry
+	for base := 0; base < len(want); base += 3 {
+		wantEntries = append(wantEntries,
+			LineEntry{Offset: base, Line: 7},
+			LineEntry{Offset: base + 2, Line: 19})
+	}
+	if !slices.Equal(chunk.Lines, wantEntries) {
+		t.Fatalf("stored entries = %v, want %v", chunk.Lines, wantEntries)
 	}
 	for offset, wantLine := range wantLines {
 		if line, ok := chunk.GetLine(offset); !ok || line != wantLine {
@@ -34,24 +39,26 @@ func TestChunkWrite(t *testing.T) {
 	}
 }
 
-func TestChunkLineRuns(t *testing.T) {
+func TestChunkLineRanges(t *testing.T) {
 	var chunk Chunk
-	if line, ok := chunk.GetLine(0); ok || line != 0 {
-		t.Fatalf("empty GetLine(0) = (%d, %t), want (0, false)", line, ok)
+	for _, offset := range []int{-1, 0, 1} {
+		if line, ok := chunk.GetLine(offset); ok || line != 0 {
+			t.Fatalf("empty GetLine(%d) = (%d, %t), want (0, false)", offset, line, ok)
+		}
 	}
 
 	wantLines := []int{7, 7, 7, 19, 7, 7, 0}
 	for _, line := range wantLines {
 		chunk.Write(OpReturn, line)
 	}
-	wantRuns := []LineRun{
-		{Line: 7, Count: 3},
-		{Line: 19, Count: 1},
-		{Line: 7, Count: 2},
-		{Line: 0, Count: 1},
+	wantEntries := []LineEntry{
+		{Offset: 0, Line: 7},
+		{Offset: 3, Line: 19},
+		{Offset: 4, Line: 7},
+		{Offset: 6, Line: 0},
 	}
-	if !slices.Equal(chunk.Lines, wantRuns) {
-		t.Fatalf("stored runs = %v, want %v", chunk.Lines, wantRuns)
+	if !slices.Equal(chunk.Lines, wantEntries) {
+		t.Fatalf("stored entries = %v, want %v", chunk.Lines, wantEntries)
 	}
 	for offset, wantLine := range wantLines {
 		if line, ok := chunk.GetLine(offset); !ok || line != wantLine {
@@ -90,8 +97,8 @@ func TestChunkAddConstant(t *testing.T) {
 	if !bytes.Equal(chunk.Code, wantCode) {
 		t.Fatalf("stored bytes = %v, want %v", chunk.Code, wantCode)
 	}
-	wantRuns := []LineRun{{Line: 100, Count: 1}, {Line: 101, Count: 1}, {Line: 102, Count: 1}}
-	if !slices.Equal(chunk.Lines, wantRuns) {
-		t.Fatalf("stored runs = %v, want %v", chunk.Lines, wantRuns)
+	wantEntries := []LineEntry{{Offset: 0, Line: 100}, {Offset: 1, Line: 101}, {Offset: 2, Line: 102}}
+	if !slices.Equal(chunk.Lines, wantEntries) {
+		t.Fatalf("stored entries = %v, want %v", chunk.Lines, wantEntries)
 	}
 }

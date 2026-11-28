@@ -1,6 +1,6 @@
 # Zacscript: Chapter 14, step 1
 
-We now hand-build and disassemble a constant instruction, including its value and source line, and compress consecutive source-line entries into runs. We do not execute instructions yet.
+We now hand-build and disassemble a constant instruction, including its value and source line, and index consecutive same-line ranges by their starting byte offsets. We do not execute instructions yet.
 Follow [Crafting Interpreters, Chapter 14](https://craftinginterpreters.com/chunks-of-bytecode.html), through section 14.6.1 and challenge 1, alongside this small Go adaptation. No Part II implementation is required.
 
 ## Before running: make a prediction
@@ -21,14 +21,14 @@ const OpConstant byte = 1
 An **opcode** is a number identifying an operation. These are our spellings of the book's `OP_RETURN` and `OP_CONSTANT`. A Go `byte` is an unsigned 8-bit integer, with values from 0 to 255. We keep return as explicit 0 and assign constant explicit 1. The byte stores the number, not the name or its letters.
 
 ```go
-type LineRun struct {
-	Line  int
-	Count int
+type LineEntry struct {
+	Offset int
+	Line   int
 }
 
 type Chunk struct {
 	Code      []byte
-	Lines     []LineRun
+	Lines     []LineEntry
 	Constants ValueArray
 }
 ```
@@ -37,17 +37,15 @@ A **chunk** holds bytecode. `struct` groups fields together. `[]byte` is a slice
 
 ```go
 func (c *Chunk) Write(b byte, line int) {
-	c.Code = append(c.Code, b)
 	last := len(c.Lines) - 1
-	if last >= 0 && c.Lines[last].Line == line {
-		c.Lines[last].Count++
-	} else {
-		c.Lines = append(c.Lines, LineRun{Line: line, Count: 1})
+	if last < 0 || c.Lines[last].Line != line {
+		c.Lines = append(c.Lines, LineEntry{Offset: len(c.Code), Line: line})
 	}
+	c.Code = append(c.Code, b)
 }
 ```
 
-This is a method: call it with `chunk.Write(...)`. `b byte` is the byte argument; `line int` is its source line. `c *Chunk` lets it update the original chunk, rather than a copy. `append` adds an element, growing the underlying storage when necessary. We must assign each returned slice back to its field. Every call appends bytecode, but the line metadata either extends the last run or starts a new one.
+This is a method: call it with `chunk.Write(...)`. `b byte` is the byte argument; `line int` is its source line. `c *Chunk` lets it update the original chunk, rather than a copy. `append` adds an element, growing the underlying storage when necessary. Every call appends bytecode. Before that append, a changed source line records the current `len(Code)` as its range start; a same-line write needs no metadata update.
 
 `var chunk Chunk` creates an empty, usable chunk. Its slice starts as `nil`, with length and capacity zero; appending to it works. We therefore do not need the book's `initChunk()` or manual allocation/free functions for this adaptation. Go's GC handles memory initially. A custom managed heap and mark-and-sweep collector remain possible later; Go does not prevent building them. We do not assume Go uses the book's exact capacity-growth policy.
 
@@ -87,15 +85,33 @@ The original section used `Lines []int` parallel to `Code []byte`, recording a l
 
 The disassembler now uses `GetLine(offset)` and `GetLine(offset-1)`. It prints `|` when the two lines match and the offset is greater than zero. This still compares adjacent bytes, including operands, exactly as in the book. It does not change how many bytes an instruction occupies.
 
-## Challenge 1: run-length encode the line metadata
+## Challenge 1: index same-line ranges by starting offset
 
-`Lines []LineRun` stores pairs of `Line` and `Count`. Count means consecutive **byte positions**, not instructions. Our three-byte main chunk now has one run, `{Line: 123, Count: 3}`, while its bytecode remains `[1, 0, 0]`.
+We first used counted runs, `{Line, Count}`, with a linear scan. The approved replacement is `Lines []LineEntry` storing `{Offset, Line}` at the start of each consecutive same-line range. Our three-byte main chunk now has one entry, `{Offset: 0, Line: 123}`, while its bytecode remains `[1, 0, 0]`.
 
-`Write` merges only with the last run when its line matches. A source line returning after another line starts a separate run: lines `[7, 7, 7, 19, 7, 7]` become runs `{7, 3}`, `{19, 1}`, `{7, 2}`. We do not combine nonadjacent occurrences.
+Entries are ordered by **byte offset**, not by source line. Lines `[7, 7, 7, 19, 7, 7]` become entries `{Offset: 0, Line: 7}`, `{Offset: 3, Line: 19}`, and `{Offset: 4, Line: 7}`. A line returning later starts a separate range. Each range ends just before the next entry, or at the end of `Code` for the final range. Operands count as byte positions too.
 
-`GetLine(offset int) (int, bool)` adds run counts until the accumulated end is greater than the requested byte offset. Run ends are exclusive: a run of count 3 covers offsets 0, 1, and 2, not 3. Empty chunks, negative offsets, and offsets at or past `len(Code)` return `(0, false)`; valid lookups return `(line, true)`. The flag distinguishes failure from a stored line value of zero. Disassembly continues to require a valid instruction offset and metadata produced by `Write`.
+`GetLine(offset int) (int, bool)` uses the standard library's `sort.Search`. It finds the first entry with `Offset > offset`, then takes its predecessor: the last entry whose start is at or before the requested byte. At an exact range start, that range's own line applies. If no later entry exists, the final entry applies. Empty chunks, negative offsets, and offsets at or past `len(Code)` still return `(0, false)`; valid lookups return `(line, true)`. The flag distinguishes failure from a stored line value of zero. Disassembly continues to require a valid instruction offset and metadata produced by `Write`.
 
-The trade-off is lookup time of \(O(r)\) for \(r\) runs instead of the old \(O(1)\) array lookup. Each run stores **two ints** rather than one int per byte. Long same-line runs can save space, but one-byte runs use more space and two-byte runs use the same number of ints, before slice capacity and allocation overhead. Compression is not guaranteed to reduce memory for every chunk. The instruction bytes, constant pool, and disassembler output are unchanged.
+Lookup is now \(O(\log r)\) for \(r\) ranges instead of the counted version's \(O(r)\); the original per-byte array had \(O(1)\) lookup. This is a lookup-algorithm change, not a claim of faster bytecode execution. A single range can be cheaper to scan than to binary-search.
+
+### Measured memory and lookup costs
+
+On this orb (Go 1.27.4, Linux amd64), `int` is 8 bytes and both counted and starting-offset entries are 16 bytes. Both range representations had identical lengths, capacities, and construction allocation totals on all three synthetic 8,192-byte inputs. There was **no measured memory reduction over counted runs**.
+
+Final addressable backing storage, excluding the common 24-byte slice header, bytecode, allocator rounding, and other interpreter data:
+
+| Synthetic input | Per-byte ints | Counted runs | Starting offsets |
+| --- | ---: | ---: | ---: |
+| One line for every byte | 73,728 B | 16 B | 16 B |
+| Repeated range lengths 1, 3, 12, 48 | 73,728 B | 8,192 B | 8,192 B |
+| Line changes every byte | 73,728 B | 139,264 B | 139,264 B |
+
+These totals are capacity times entry size, not just used entries. In the last case, used payload was 65,536 B for the per-byte array and 131,072 B for each range representation; each had another 8,192 B of spare capacity. Two ints per range can cost more than a per-byte int array for short ranges. These are isolated metadata measurements, not whole-process savings.
+
+Warm-cache lookup medians from three 200 ms runs with one Go scheduler thread were, respectively, per-byte / counted / starting offsets: 0.917 / 1.554 / 3.221 ns for the one-range case; 0.925 / 147.1 / 16.64 ns for mixed ranges; 0.918 / 2,369 / 78.16 ns for every-byte changes. Inputs and queries are synthetic; there is no VM execution workload. No further representation change is implied by these results.
+
+[Detailed measurement report](https://ampcode.com/artifacts/line-metadata-measurements-35eeade1-bf3a-4fb8-8979-b27019c9070d), including lengths, capacities, used/spare storage, allocation totals, timing ranges, methodology, and a reproduction bundle.
 
 ## Run and check
 
@@ -122,10 +138,10 @@ The test checks that a new chunk is empty and that writes preserve all bytes in 
 
 `debug_test.go` uses Go's executable example tests: `go test` compares their printed output against the `// Output:` comments. They check empty chunks, mixed instructions, unknown bytes, nonzero constant indexes and byte offsets, two-byte constant advancement, and changed/repeated source lines. A deliberately different operand-line entry tests comparison with the previous byte rather than the previous opcode.
 
-The storage tests check empty zero values, ordered values including a duplicate, returned indexes, exact runs and every line lookup through 1,200 writes and slice growth, and constants coexisting with bytecode and line metadata. A smaller case checks same-line merging, a line returning as a separate run, every run boundary, a stored zero line, and invalid offsets.
+The storage tests check empty zero values, ordered values including a duplicate, returned indexes, exact starting offsets and every line lookup through 1,200 writes and slice growth, and constants coexisting with bytecode and line metadata. A smaller case checks same-line writes sharing an entry, a line returning as a separate range, every range boundary, a stored zero line, and invalid offsets.
 
 ## Your turn: check your understanding
 
-In the runs `{7, 3}`, `{19, 1}`, `{7, 2}`, which source lines should `GetLine(2)` and `GetLine(3)` return? Why must the two runs for line 7 remain separate?
+With entries `{Offset: 0, Line: 7}`, `{Offset: 3, Line: 19}`, and `{Offset: 4, Line: 7}`, which lines should `GetLine(2)` and `GetLine(3)` return? Why does binary search compare offsets rather than source-line numbers?
 
 Stop here, after Chapter 14 challenge 1. No Chapter 15 VM, long-constant challenge, scanner, parser, or Zacscript extensions are implemented yet.
