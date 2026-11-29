@@ -1,9 +1,13 @@
 package main
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+)
 
 const OpReturn byte = 0
 const OpConstant byte = 1
+const OpConstantLong byte = 2
 
 type LineEntry struct {
 	Offset int
@@ -42,4 +46,25 @@ func (c *Chunk) GetLine(offset int) (int, bool) {
 func (c *Chunk) AddConstant(value Value) int {
 	c.Constants.Write(value)
 	return len(c.Constants.Values) - 1
+}
+
+// WriteConstant appends value and emits a short or big-endian 24-bit constant
+// instruction. If the next index exceeds 0xFFFFFF, it returns an error without
+// changing the chunk. Every emitted byte receives the supplied source line.
+func (c *Chunk) WriteConstant(value Value, line int) error {
+	index := len(c.Constants.Values)
+	if index > 0xFFFFFF {
+		return fmt.Errorf("constant index %d exceeds 24-bit limit 0xFFFFFF", index)
+	}
+	c.AddConstant(value)
+	if index <= 0xFF {
+		c.Write(OpConstant, line)
+		c.Write(byte(index), line)
+	} else {
+		c.Write(OpConstantLong, line)
+		c.Write(byte(index>>16), line)
+		c.Write(byte(index>>8), line)
+		c.Write(byte(index), line)
+	}
+	return nil
 }

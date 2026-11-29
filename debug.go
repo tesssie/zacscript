@@ -23,6 +23,8 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 	switch instruction {
 	case OpConstant:
 		return constantInstruction("OP_CONSTANT", chunk, offset)
+	case OpConstantLong:
+		return constantLongInstruction("OP_CONSTANT_LONG", chunk, offset)
 	case OpReturn:
 		fmt.Println("OP_RETURN")
 	default:
@@ -37,4 +39,14 @@ func constantInstruction(name string, chunk *Chunk, offset int) int {
 	PrintValue(chunk.Constants.Values[constant])
 	fmt.Println("'")
 	return offset + 2
+}
+
+func constantLongInstruction(name string, chunk *Chunk, offset int) int {
+	constant := int(chunk.Code[offset+1])<<16 |
+		int(chunk.Code[offset+2])<<8 |
+		int(chunk.Code[offset+3])
+	fmt.Printf("%-16s %4d '", name, constant)
+	PrintValue(chunk.Constants.Values[constant])
+	fmt.Println("'")
+	return offset + 4
 }

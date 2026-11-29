@@ -102,3 +102,50 @@ func TestChunkAddConstant(t *testing.T) {
 		t.Fatalf("stored entries = %v, want %v", chunk.Lines, wantEntries)
 	}
 }
+
+func TestChunkWriteConstant(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		index int
+		code  []byte
+	}{
+		{"first", 0, []byte{OpConstant, 0}},
+		{"last short", 255, []byte{OpConstant, 255}},
+		{"first long", 256, []byte{OpConstantLong, 0, 1, 0}},
+		{"all operand bytes", 0x010203, []byte{OpConstantLong, 1, 2, 3}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var chunk Chunk
+			chunk.Constants.Values = make([]Value, test.index)
+			if test.index > 0 {
+				chunk.Constants.Values[test.index-1] = 9.75
+			}
+			chunk.Write(OpReturn, 7)
+			if err := chunk.WriteConstant(-42.5, 19); err != nil {
+				t.Fatal(err)
+			}
+			chunk.Write(OpReturn, 19)
+
+			wantCode := append([]byte{OpReturn}, test.code...)
+			wantCode = append(wantCode, OpReturn)
+			if !bytes.Equal(chunk.Code, wantCode) {
+				t.Fatalf("stored bytes = %v, want %v", chunk.Code, wantCode)
+			}
+			if len(chunk.Constants.Values) != test.index+1 || chunk.Constants.Values[test.index] != -42.5 {
+				t.Fatalf("constant not appended at index %d", test.index)
+			}
+			if test.index > 0 && chunk.Constants.Values[test.index-1] != 9.75 {
+				t.Fatal("an existing constant was overwritten")
+			}
+			for offset := range chunk.Code {
+				wantLine := 19
+				if offset == 0 {
+					wantLine = 7
+				}
+				if line, ok := chunk.GetLine(offset); !ok || line != wantLine {
+					t.Fatalf("GetLine(%d) = (%d, %t), want (%d, true)", offset, line, ok, wantLine)
+				}
+			}
+		})
+	}
+}

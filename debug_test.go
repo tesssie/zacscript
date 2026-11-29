@@ -60,3 +60,40 @@ func ExampleDisassembleInstruction_constant() {
 	// Next offset: 3
 	// 0003    | OP_RETURN
 }
+
+func ExampleDisassembleChunk_constantBoundary() {
+	var chunk Chunk
+	chunk.Constants.Values = make([]Value, 255)
+	if err := chunk.WriteConstant(1.25, 7); err != nil {
+		panic(err)
+	}
+	if err := chunk.WriteConstant(-42.5, 19); err != nil {
+		panic(err)
+	}
+	chunk.Write(OpReturn, 19)
+
+	DisassembleChunk(&chunk, "constant boundary")
+	// Output:
+	// == constant boundary ==
+	// 0000    7 OP_CONSTANT       255 '1.25'
+	// 0002   19 OP_CONSTANT_LONG  256 '-42.5'
+	// 0006    | OP_RETURN
+}
+
+func ExampleDisassembleInstruction_constantLong() {
+	var chunk Chunk
+	chunk.Constants.Values = make([]Value, 0x010203)
+	chunk.Write(OpReturn, 7)
+	if err := chunk.WriteConstant(-42.5, 19); err != nil {
+		panic(err)
+	}
+	chunk.Write(OpReturn, 19)
+
+	next := DisassembleInstruction(&chunk, 1)
+	fmt.Printf("Next offset: %d\n", next)
+	DisassembleInstruction(&chunk, next)
+	// Output:
+	// 0001   19 OP_CONSTANT_LONG 66051 '-42.5'
+	// Next offset: 5
+	// 0005    | OP_RETURN
+}

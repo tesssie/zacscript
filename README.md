@@ -1,7 +1,7 @@
 # Zacscript: Chapter 14, step 1
 
-We now hand-build and disassemble a constant instruction, including its value and source line, and index consecutive same-line ranges by their starting byte offsets. We do not execute instructions yet.
-Follow [Crafting Interpreters, Chapter 14](https://craftinginterpreters.com/chunks-of-bytecode.html), through section 14.6.1 and challenge 1, alongside this small Go adaptation. No Part II implementation is required.
+We now hand-build and disassemble short and long constant instructions, including their values and source lines, and index consecutive same-line ranges by their starting byte offsets. We do not execute instructions yet.
+Follow [Crafting Interpreters, Chapter 14](https://craftinginterpreters.com/chunks-of-bytecode.html), through section 14.6.1 and challenges 1–2, alongside this small Go adaptation. No Part II implementation is required.
 
 ## Before running: make a prediction
 
@@ -16,9 +16,10 @@ In `chunk.go`:
 ```go
 const OpReturn byte = 0
 const OpConstant byte = 1
+const OpConstantLong byte = 2
 ```
 
-An **opcode** is a number identifying an operation. These are our spellings of the book's `OP_RETURN` and `OP_CONSTANT`. A Go `byte` is an unsigned 8-bit integer, with values from 0 to 255. We keep return as explicit 0 and assign constant explicit 1. The byte stores the number, not the name or its letters.
+An **opcode** is a number identifying an operation. These are our spellings of the book's `OP_RETURN`, `OP_CONSTANT`, and challenge 2's `OP_CONSTANT_LONG`. A Go `byte` is an unsigned 8-bit integer, with values from 0 to 255. Each opcode has an explicit number; there is no `iota`. The byte stores the number, not the name or its letters.
 
 ```go
 type LineEntry struct {
@@ -73,9 +74,9 @@ Storage alone does not load a value. The next step connects an instruction to on
 
 ## Section 14.5.3: describe a load-constant instruction
 
-`main` adds constant `1.2`, then writes `OpConstant`, its one-byte constant-pool index, and `OpReturn`. With our explicit opcode numbers, `Code` contains `[1, 0, 0]` and the constant pool contains `[1.2]`. The two zero bytes have different roles: index 0 and the return opcode.
+We originally added constant `1.2`, then wrote `OpConstant`, its one-byte constant-pool index, and `OpReturn` by hand. Challenge 2 below replaces those first three calls with `WriteConstant(1.2, 123)`. The result is unchanged: `Code` contains `[1, 0, 0]` and the constant pool contains `[1.2]`. The two zero bytes have different roles: index 0 and the return opcode.
 
-`byte(constant)` explicitly converts the returned integer index to a byte. It is safe for this hand-built example's index 0. This one-byte format can address indexes 0–255; it does not represent arbitrary integer indexes. We have not added compiler validation or the optional long-constant challenge.
+`byte(constant)` explicitly converts an integer index to a byte. This one-byte format can address indexes 0–255; converting a larger index would silently discard its upper bits. `WriteConstant` now chooses the correct width before converting. There is still no compiler.
 
 `constantInstruction` reads the index at `offset + 1`, prints the opcode name and index using the book's layout, and calls `PrintValue` to display the corresponding value with `%g`. It returns `offset + 2` so the next operand byte is not mistaken for an opcode. This is hand-building and displaying a load instruction, not executing it.
 
@@ -113,13 +114,47 @@ Warm-cache lookup medians from three 200 ms runs with one Go scheduler thread we
 
 [Detailed measurement report](https://ampcode.com/artifacts/line-metadata-measurements-35eeade1-bf3a-4fb8-8979-b27019c9070d), including lengths, capacities, used/spare storage, allocation totals, timing ranges, methodology, and a reproduction bundle.
 
+## Challenge 2: choose a constant instruction's width
+
+`WriteConstant(value Value, line int) error` appends a value to the pool and writes the instruction referring to its new index. The index, not the value's magnitude, determines the format. A first constant of `1000000` still has index 0 and uses the short form.
+
+| New constant's index | Instruction bytes | Total width |
+| --- | --- | ---: |
+| 0–255 | `OpConstant`, index | 2 bytes |
+| 256–16,777,215 | `OpConstantLong`, high byte, middle byte, low byte | 4 bytes |
+
+We chose **big-endian** order: the most significant byte comes first. Index `0x010203` (66,051) becomes operand bytes `[1, 2, 3]`. In Go, `index >> 16` moves the high byte into the lowest eight bits; `byte(...)` keeps those eight bits. The middle and low bytes use shifts of eight and zero bits. This is an explicit bytecode format, independent of the host CPU's byte order.
+
+`constantLongInstruction` reverses that encoding:
+
+```go
+constant := int(chunk.Code[offset+1])<<16 |
+	int(chunk.Code[offset+2])<<8 |
+	int(chunk.Code[offset+3])
+```
+
+`|` combines nonoverlapping groups of bits. Convert each byte to `int` **before** shifting so the intermediate result can hold more than eight bits. The helper prints the reconstructed index and its value, then returns `offset + 4`. The short helper still returns `offset + 2`. Advancing every instruction by the same amount would treat operands as opcodes or skip the following instruction.
+
+All opcode and operand bytes go through `Write`, so the same binary-search line lookup still works for every byte. The line argument labels the whole emitted instruction, not just its opcode.
+
+### Reject overflow before changing anything
+
+Three operand bytes have a finite ceiling: the maximum index is `0xFFFFFF`, addressing 16,777,216 entries because indexes start at zero. If the next index is larger, `WriteConstant` returns an error **before** appending the value, code, or line metadata. It never truncates the index. `AddConstant` remains the lower-level pool-only operation; it does not enforce an instruction width.
+
+The Go result `error` is `nil` on success. `main` checks it with `if err := chunk.WriteConstant(1.2, 123); err != nil`, prints any error to stderr, and calls `os.Exit(1)`. This is bytecode-construction error handling in our Go program, not Zacscript's future exception handling or an executing VM's runtime-error policy.
+
+### Why keep both widths?
+
+Always using a three-byte index would simplify encoding and decoding, but make every constant instruction four bytes. The short form uses two bytes for early pool entries, leaving more instructions in the same cache space and potentially improving locality. We have not measured an execution-speed benefit; there is no VM yet. Variable widths cost another opcode, an encoding branch, and width-aware decoders. Wider indexes also do not remove memory limits or the 24-bit ceiling.
+
 ## Run and check
 
 From the `zacscript` directory, with Go 1.27 or newer available:
 
-```sh
+```sh copy Copy Run Commands
 go run .
 go test -v ./...
+go vet ./...
 ```
 
 In this orb, Go is installed at `/usr/local/go/bin/go`. If `go` is not on your shell's PATH, use that full path for these commands.
@@ -140,8 +175,14 @@ The test checks that a new chunk is empty and that writes preserve all bytes in 
 
 The storage tests check empty zero values, ordered values including a duplicate, returned indexes, exact starting offsets and every line lookup through 1,200 writes and slice growth, and constants coexisting with bytecode and line metadata. A smaller case checks same-line writes sharing an entry, a line returning as a separate range, every range boundary, a stored zero line, and invalid offsets.
 
+Challenge 2 tests compare exact encoded bytes at indexes 0, 255, 256, and `0x010203`, check appended values and existing entries, and look up source lines for every emitted byte. Executable examples round-trip short and long instructions through disassembly, including all three operand bytes, a nonzero instruction offset, the returned next offset, and a following return instruction. The boundary example's instruction offsets are 0, 2, and 6.
+
+An isolated validation outside the normal suite also exercises the real last index `0xFFFFFF` and the first rejected index `0x1000000`, checking that repeated rejection leaves all pool values, bytecode, and line entries unchanged. It needs a 128 MiB numeric pool; keeping that check separate avoids a large allocation on every normal test run.
+
 ## Your turn: check your understanding
 
 With entries `{Offset: 0, Line: 7}`, `{Offset: 3, Line: 19}`, and `{Offset: 4, Line: 7}`, which lines should `GetLine(2)` and `GetLine(3)` return? Why does binary search compare offsets rather than source-line numbers?
 
-Stop here, after Chapter 14 challenge 1. No Chapter 15 VM, long-constant challenge, scanner, parser, or Zacscript extensions are implemented yet.
+For the new instruction: if a long constant starts at byte offset 5, where does the next instruction start? What would go wrong if the disassembler returned `offset + 2`? Does the numeric value `256` itself require the long form?
+
+Stop here, after Chapter 14 challenge 2. No Chapter 15 VM, scanner, parser, or Zacscript extensions are implemented yet.
