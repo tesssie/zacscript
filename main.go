@@ -1,38 +1,73 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 )
 
 func main() {
-	trace := flag.Bool("trace", false, "show the stack and each instruction before execution")
-	flag.Parse()
-
-	// Hand-authored bytecode for -((1.2 + 3.4) / 5.6).
-	var chunk Chunk
-	if err := chunk.WriteConstant(1.2, 123); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	flags := flag.NewFlagSet("zacscript", flag.ContinueOnError)
+	trace := flags.Bool("trace", false, "show the stack and each instruction before execution")
+	flags.Usage = func() {
+		fmt.Fprintln(os.Stderr, "Usage: zacscript [-trace] [path]")
 	}
-	if err := chunk.WriteConstant(3.4, 123); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if err := flags.Parse(os.Args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return
+		}
+		os.Exit(64)
 	}
-	chunk.Write(OpAdd, 123)
-	if err := chunk.WriteConstant(5.6, 123); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	chunk.Write(OpDivide, 123)
-	chunk.Write(OpNegate, 123)
-	chunk.Write(OpReturn, 123)
 
 	vm := VM{TraceExecution: *trace}
-	if result := vm.Interpret(&chunk); result != InterpretOK {
-		fmt.Fprintln(os.Stderr, "It is what it is.")
-		fmt.Fprintln(os.Stderr, "Runtime error while executing bytecode.")
-		os.Exit(1)
+	switch flags.NArg() {
+	case 0:
+		repl(&vm)
+	case 1:
+		runFile(&vm, flags.Arg(0))
+	default:
+		flags.Usage()
+		os.Exit(64)
 	}
+}
+
+func repl(vm *VM) {
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		fmt.Print("> ")
+		line, err := reader.ReadString('\n')
+		if err != nil && err != io.EOF {
+			fmt.Fprintln(os.Stderr, "Could not read input:", err)
+			os.Exit(74)
+		}
+		if len(line) > 0 && vm.Interpret(line) == InterpretRuntimeError {
+			reportRuntimeError()
+		}
+		if err == io.EOF {
+			fmt.Println()
+			return
+		}
+	}
+}
+
+func runFile(vm *VM, path string) {
+	source, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not read file %q: %v\n", path, err)
+		os.Exit(74)
+	}
+	switch vm.Interpret(string(source)) {
+	case InterpretCompileError:
+		os.Exit(65)
+	case InterpretRuntimeError:
+		reportRuntimeError()
+		os.Exit(70)
+	}
+}
+
+func reportRuntimeError() {
+	fmt.Fprintln(os.Stderr, "It is what it is.")
+	fmt.Fprintln(os.Stderr, "Runtime error while executing source.")
 }

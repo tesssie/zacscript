@@ -20,11 +20,20 @@ type VM struct {
 	TraceExecution bool
 }
 
-// Interpret executes a non-nil chunk, starting at its first byte.
+// Interpret currently scans and displays source tokens; it does not execute
+// source programs yet. Lexical errors produce InterpretCompileError.
+func (vm *VM) Interpret(source string) InterpretResult {
+	if !compile(source) {
+		return InterpretCompileError
+	}
+	return InterpretOK
+}
+
+// InterpretChunk executes a non-nil chunk, starting at its first byte.
 // Each call starts with an empty stack. For now, OpReturn prints and pops the
 // top value before stopping. Invalid bytecode, stack underflow/overflow, or
 // reaching the end without OpReturn produce InterpretRuntimeError.
-func (vm *VM) Interpret(chunk *Chunk) InterpretResult {
+func (vm *VM) InterpretChunk(chunk *Chunk) InterpretResult {
 	vm.Chunk = chunk
 	vm.IP = 0
 	vm.StackTop = 0

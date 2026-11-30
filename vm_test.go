@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestVMInterpret(t *testing.T) {
+func TestVMInterpretChunk(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		code []byte
@@ -36,15 +36,15 @@ func TestVMInterpret(t *testing.T) {
 			}
 			for _, trace := range []bool{false, true} {
 				vm := VM{TraceExecution: trace}
-				if got := vm.Interpret(&chunk); got != test.want {
-					t.Fatalf("trace=%v: Interpret() = %v, want %v", trace, got, test.want)
+				if got := vm.InterpretChunk(&chunk); got != test.want {
+					t.Fatalf("trace=%v: InterpretChunk() = %v, want %v", trace, got, test.want)
 				}
 			}
 		})
 	}
 }
 
-func TestVMInterpretReuse(t *testing.T) {
+func TestVMInterpretChunkReuse(t *testing.T) {
 	var valid Chunk
 	if err := valid.WriteConstant(1.25, 7); err != nil {
 		t.Fatal(err)
@@ -59,22 +59,22 @@ func TestVMInterpretReuse(t *testing.T) {
 	emptyReturn.Write(OpReturn, 30)
 
 	var vm VM
-	if got := vm.Interpret(&valid); got != InterpretOK {
+	if got := vm.InterpretChunk(&valid); got != InterpretOK {
 		t.Fatalf("first interpretation = %v, want success", got)
 	}
-	if got := vm.Interpret(&invalid); got != InterpretRuntimeError {
+	if got := vm.InterpretChunk(&invalid); got != InterpretRuntimeError {
 		t.Fatalf("second interpretation = %v, want runtime error", got)
 	}
 	// A value left by the failed call must not leak into a new interpretation.
-	if got := vm.Interpret(&emptyReturn); got != InterpretRuntimeError {
+	if got := vm.InterpretChunk(&emptyReturn); got != InterpretRuntimeError {
 		t.Fatalf("return without a new value = %v, want runtime error", got)
 	}
-	if got := vm.Interpret(&valid); got != InterpretOK {
+	if got := vm.InterpretChunk(&valid); got != InterpretOK {
 		t.Fatalf("interpretation after failure = %v, want success", got)
 	}
 }
 
-func ExampleVM_Interpret_constants() {
+func ExampleVM_InterpretChunk_constants() {
 	var chunk Chunk
 	chunk.AddConstant(99) // Unused: execution must read the specified index.
 	if err := chunk.WriteConstant(-42.5, 7); err != nil {
@@ -86,14 +86,14 @@ func ExampleVM_Interpret_constants() {
 	chunk.Write(OpReturn, 19)
 
 	var vm VM
-	result := vm.Interpret(&chunk)
+	result := vm.InterpretChunk(&chunk)
 	fmt.Println("Success:", result == InterpretOK)
 	// Output:
 	// 1.25
 	// Success: true
 }
 
-func ExampleVM_Interpret_arithmetic() {
+func ExampleVM_InterpretChunk_arithmetic() {
 	for _, test := range []struct {
 		name string
 		a, b Value
@@ -114,7 +114,7 @@ func ExampleVM_Interpret_arithmetic() {
 		chunk.Write(OpReturn, 7)
 		fmt.Print(test.name, ": ")
 		var vm VM
-		if vm.Interpret(&chunk) != InterpretOK {
+		if vm.InterpretChunk(&chunk) != InterpretOK {
 			panic("arithmetic failed")
 		}
 	}
@@ -125,7 +125,7 @@ func ExampleVM_Interpret_arithmetic() {
 	// divide: 3.5
 }
 
-func ExampleVM_Interpret_trace() {
+func ExampleVM_InterpretChunk_trace() {
 	var chunk Chunk
 	for _, value := range []Value{6, 2} {
 		if err := chunk.WriteConstant(value, 7); err != nil {
@@ -137,7 +137,7 @@ func ExampleVM_Interpret_trace() {
 	chunk.Write(OpReturn, 7)
 	chunk.Write(OpAdd, 7) // Unreachable: it must not appear in the trace.
 	vm := VM{TraceExecution: true}
-	if vm.Interpret(&chunk) != InterpretOK {
+	if vm.InterpretChunk(&chunk) != InterpretOK {
 		panic("traced execution failed")
 	}
 	// Output:
@@ -154,7 +154,7 @@ func ExampleVM_Interpret_trace() {
 	// -4
 }
 
-func ExampleVM_Interpret_stackLimit() {
+func ExampleVM_InterpretChunk_stackLimit() {
 	var vm VM
 	for _, count := range []int{256, 257} {
 		var chunk Chunk
@@ -165,7 +165,7 @@ func ExampleVM_Interpret_stackLimit() {
 		}
 		chunk.Write(OpReturn, 7)
 		fmt.Printf("%d values:\n", count)
-		result := vm.Interpret(&chunk)
+		result := vm.InterpretChunk(&chunk)
 		fmt.Println("Success:", result == InterpretOK)
 	}
 	// Output:
@@ -176,7 +176,7 @@ func ExampleVM_Interpret_stackLimit() {
 	// Success: false
 }
 
-func ExampleVM_Interpret_constantLong() {
+func ExampleVM_InterpretChunk_constantLong() {
 	var chunk Chunk
 	// The next index is 0x010203: each of its three bytes matters.
 	chunk.Constants.Values = make([]Value, 0x010203)
@@ -186,7 +186,7 @@ func ExampleVM_Interpret_constantLong() {
 	chunk.Write(OpNegate, 7)
 	chunk.Write(OpReturn, 7)
 	var vm VM
-	if vm.Interpret(&chunk) != InterpretOK {
+	if vm.InterpretChunk(&chunk) != InterpretOK {
 		panic("long constant execution failed")
 	}
 	// Output:

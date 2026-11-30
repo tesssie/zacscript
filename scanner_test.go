@@ -1,0 +1,116 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func checkTokens(t *testing.T, source string, want []Token) {
+	t.Helper()
+	scanner := NewScanner(source)
+	for i, expected := range want {
+		if got := scanner.ScanToken(); got != expected {
+			t.Fatalf("token %d = %+v, want %+v", i, got, expected)
+		}
+	}
+	if got := scanner.ScanToken(); got != want[len(want)-1] {
+		t.Fatalf("repeated EOF = %+v, want %+v", got, want[len(want)-1])
+	}
+}
+
+func TestScannerTokens(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		source string
+		want   []Token
+	}{
+		{"empty", "", []Token{{TokenEOF, "", 1}}},
+		{"punctuation and lookahead", "(){},.-+;/* ! != = == > >= < <= !x", []Token{
+			{TokenLeftParen, "(", 1}, {TokenRightParen, ")", 1},
+			{TokenLeftBrace, "{", 1}, {TokenRightBrace, "}", 1},
+			{TokenComma, ",", 1}, {TokenDot, ".", 1},
+			{TokenMinus, "-", 1}, {TokenPlus, "+", 1},
+			{TokenSemicolon, ";", 1}, {TokenSlash, "/", 1}, {TokenStar, "*", 1},
+			{TokenBang, "!", 1}, {TokenBangEqual, "!=", 1},
+			{TokenEqual, "=", 1}, {TokenEqualEqual, "==", 1},
+			{TokenGreater, ">", 1}, {TokenGreaterEqual, ">=", 1},
+			{TokenLess, "<", 1}, {TokenLessEqual, "<=", 1},
+			{TokenBang, "!", 1}, {TokenIdentifier, "x", 1}, {TokenEOF, "", 1},
+		}},
+		{"whitespace and comments", " \t\r// ignore @\r\n / // final comment", []Token{
+			{TokenSlash, "/", 2}, {TokenEOF, "", 2},
+		}},
+		{"number boundaries", "0 12.34 123. .5 -5 1e2", []Token{
+			{TokenNumber, "0", 1}, {TokenNumber, "12.34", 1},
+			{TokenNumber, "123", 1}, {TokenDot, ".", 1},
+			{TokenDot, ".", 1}, {TokenNumber, "5", 1},
+			{TokenMinus, "-", 1}, {TokenNumber, "5", 1},
+			{TokenNumber, "1", 1}, {TokenIdentifier, "e2", 1}, {TokenEOF, "", 1},
+		}},
+		{"strings and line tracking", "\"bacon\" \"café\n茶\"", []Token{
+			{TokenString, "\"bacon\"", 1}, {TokenString, "\"café\n茶\"", 2}, {TokenEOF, "", 2},
+		}},
+		{"unterminated string", "\"a\nb", []Token{
+			{TokenError, "Unterminated string.", 2}, {TokenEOF, "", 2},
+		}},
+		{"errors consume input including NUL", "@\x00# name2 _", []Token{
+			{TokenError, "Unexpected character.", 1},
+			{TokenError, "Unexpected character.", 1},
+			{TokenError, "Unexpected character.", 1},
+			{TokenIdentifier, "name2", 1}, {TokenIdentifier, "_", 1}, {TokenEOF, "", 1},
+		}},
+		{"keyword trie boundaries", "f t fa fo fu th tr sup superb supar forest funny true2", []Token{
+			{TokenIdentifier, "f", 1}, {TokenIdentifier, "t", 1},
+			{TokenIdentifier, "fa", 1}, {TokenIdentifier, "fo", 1}, {TokenIdentifier, "fu", 1},
+			{TokenIdentifier, "th", 1}, {TokenIdentifier, "tr", 1},
+			{TokenIdentifier, "sup", 1}, {TokenIdentifier, "superb", 1}, {TokenIdentifier, "supar", 1},
+			{TokenIdentifier, "forest", 1}, {TokenIdentifier, "funny", 1},
+			{TokenIdentifier, "true2", 1}, {TokenEOF, "", 1},
+		}},
+		{"operator at EOF", "<", []Token{{TokenLess, "<", 1}, {TokenEOF, "", 1}}},
+	} {
+		t.Run(test.name, func(t *testing.T) { checkTokens(t, test.source, test.want) })
+	}
+}
+
+func TestScannerKeywords(t *testing.T) {
+	for _, test := range []struct {
+		word string
+		kind TokenType
+	}{
+		{"and", TokenAnd}, {"class", TokenClass}, {"else", TokenElse}, {"false", TokenFalse},
+		{"for", TokenFor}, {"fun", TokenFun}, {"if", TokenIf}, {"nil", TokenNil},
+		{"or", TokenOr}, {"print", TokenPrint}, {"return", TokenReturn}, {"super", TokenSuper},
+		{"this", TokenThis}, {"true", TokenTrue}, {"var", TokenVar}, {"while", TokenWhile},
+	} {
+		t.Run(test.word, func(t *testing.T) {
+			prefix := test.word[:len(test.word)-1]
+			words := []string{test.word, test.word + "2", "_" + test.word, strings.ToUpper(test.word), prefix}
+			checkTokens(t, "bacon "+strings.Join(words, " "), []Token{
+				{TokenIdentifier, "bacon", 1},
+				{test.kind, test.word, 1},
+				{TokenIdentifier, words[1], 1}, {TokenIdentifier, words[2], 1},
+				{TokenIdentifier, words[3], 1}, {TokenIdentifier, prefix, 1}, {TokenEOF, "", 1},
+			})
+		})
+	}
+}
+
+func TestScannersAreIndependent(t *testing.T) {
+	left := NewScanner("var a")
+	right := NewScanner("42\n")
+	for _, step := range []struct {
+		scanner *Scanner
+		want    Token
+	}{
+		{&left, Token{TokenVar, "var", 1}},
+		{&right, Token{TokenNumber, "42", 1}},
+		{&left, Token{TokenIdentifier, "a", 1}},
+		{&right, Token{TokenEOF, "", 2}},
+		{&left, Token{TokenEOF, "", 1}},
+	} {
+		if got := step.scanner.ScanToken(); got != step.want {
+			t.Fatalf("token = %+v, want %+v", got, step.want)
+		}
+	}
+}
