@@ -43,11 +43,23 @@ const TokenVar TokenType = 36
 const TokenWhile TokenType = 37
 const TokenError TokenType = 38
 const TokenEOF TokenType = 39
+const TokenStringStart TokenType = 40
+const TokenStringText TokenType = 41
+const TokenInterpStart TokenType = 42
+const TokenInterpEnd TokenType = 43
+const TokenStringEnd TokenType = 44
+const TokenQuestion TokenType = 45
+const TokenColon TokenType = 46
 
 type Token struct {
 	Type   TokenType
 	Lexeme string // A source substring, or an error message for TokenError.
 	Line   int
+}
+
+type scannerMode struct {
+	inExpression bool
+	braceDepth   int
 }
 
 // Scanner tracks a single pass through source text. Offsets count bytes.
@@ -56,6 +68,7 @@ type Scanner struct {
 	Start   int // Beginning of the current lexeme.
 	Current int // Next byte to examine.
 	Line    int // Current source line, starting at 1.
+	modes   []scannerMode
 }
 
 func NewScanner(source string) Scanner {
@@ -65,9 +78,18 @@ func NewScanner(source string) Scanner {
 // ScanToken consumes only enough source for the next token, skipping whitespace
 // and comments. Repeated calls at the end return EOF without advancing.
 func (s *Scanner) ScanToken() Token {
+	mode := len(s.modes) - 1
+	if mode >= 0 && !s.modes[mode].inExpression {
+		s.Start = s.Current
+		return s.scanStringPart()
+	}
 	s.skipWhitespace()
 	s.Start = s.Current
 	if s.isAtEnd() {
+		if mode >= 0 {
+			s.modes = nil
+			return s.errorToken("Unterminated interpolation.")
+		}
 		return s.makeToken(TokenEOF)
 	}
 	c := s.advance()
@@ -83,8 +105,18 @@ func (s *Scanner) ScanToken() Token {
 	case ')':
 		return s.makeToken(TokenRightParen)
 	case '{':
+		if mode >= 0 {
+			s.modes[mode].braceDepth++
+		}
 		return s.makeToken(TokenLeftBrace)
 	case '}':
+		if mode >= 0 {
+			if s.modes[mode].braceDepth == 0 {
+				s.modes = s.modes[:mode]
+				return s.makeToken(TokenInterpEnd)
+			}
+			s.modes[mode].braceDepth--
+		}
 		return s.makeToken(TokenRightBrace)
 	case ',':
 		return s.makeToken(TokenComma)
@@ -92,6 +124,10 @@ func (s *Scanner) ScanToken() Token {
 		return s.makeToken(TokenDot)
 	case '-':
 		return s.makeToken(TokenMinus)
+	case '?':
+		return s.makeToken(TokenQuestion)
+	case ':':
+		return s.makeToken(TokenColon)
 	case '+':
 		return s.makeToken(TokenPlus)
 	case ';':
@@ -188,17 +224,53 @@ func (s *Scanner) skipWhitespace() {
 }
 
 func (s *Scanner) stringToken() Token {
-	for s.peek() != '"' && !s.isAtEnd() {
-		if s.peek() == '\n' {
-			s.Line++
-		}
-		s.advance()
+	openingLine := s.Line
+	s.scanStringText()
+	if s.atInterpolation() {
+		// Keep ordinary strings as one token. For interpolated strings, replay
+		// the text after returning the opening quote.
+		s.Current = s.Start + 1
+		s.Line = openingLine
+		s.modes = append(s.modes, scannerMode{})
+		return s.makeToken(TokenStringStart)
 	}
 	if s.isAtEnd() {
+		s.modes = nil
 		return s.errorToken("Unterminated string.")
 	}
 	s.advance() // Closing quote.
 	return s.makeToken(TokenString)
+}
+
+func (s *Scanner) atInterpolation() bool {
+	return s.peek() == '$' && s.peekNext() == '{'
+}
+
+func (s *Scanner) scanStringText() {
+	for !s.isAtEnd() && s.peek() != '"' && !s.atInterpolation() {
+		if s.advance() == '\n' {
+			s.Line++
+		}
+	}
+}
+
+func (s *Scanner) scanStringPart() Token {
+	switch {
+	case s.isAtEnd():
+		s.modes = nil
+		return s.errorToken("Unterminated string.")
+	case s.peek() == '"':
+		s.advance()
+		s.modes = s.modes[:len(s.modes)-1]
+		return s.makeToken(TokenStringEnd)
+	case s.atInterpolation():
+		s.Current += 2
+		s.modes = append(s.modes, scannerMode{inExpression: true})
+		return s.makeToken(TokenInterpStart)
+	default:
+		s.scanStringText()
+		return s.makeToken(TokenStringText)
+	}
 }
 
 func (s *Scanner) number() Token {

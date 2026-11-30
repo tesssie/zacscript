@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
 // InterpretResult describes the outcome of interpreting a chunk, not an OS exit code.
 type InterpretResult int
@@ -20,13 +23,13 @@ type VM struct {
 	TraceExecution bool
 }
 
-// Interpret currently scans and displays source tokens; it does not execute
-// source programs yet. Lexical errors produce InterpretCompileError.
+// Interpret compiles and executes a single expression.
 func (vm *VM) Interpret(source string) InterpretResult {
-	if !compile(source) {
+	var chunk Chunk
+	if !compile(source, &chunk) {
 		return InterpretCompileError
 	}
-	return InterpretOK
+	return vm.InterpretChunk(&chunk)
 }
 
 // InterpretChunk executes a non-nil chunk, starting at its first byte.
@@ -86,27 +89,67 @@ func (vm *VM) run() InterpretResult {
 			}
 			constant := vm.Chunk.Constants.Values[index]
 			vm.push(constant)
-		case OpNegate:
+		case OpNil, OpTrue, OpFalse:
+			if vm.StackTop == StackMax {
+				return InterpretRuntimeError
+			}
+			if instruction == OpNil {
+				vm.push(Value{})
+			} else {
+				vm.push(BoolValue(instruction == OpTrue))
+			}
+		case OpNegate, OpNot:
 			if vm.StackTop < 1 {
 				return InterpretRuntimeError
 			}
-			vm.push(-vm.pop())
-		case OpAdd, OpSubtract, OpMultiply, OpDivide:
+			operand := vm.pop()
+			if instruction == OpNot {
+				vm.push(BoolValue(operand.isFalsey()))
+			} else {
+				if operand.kind != numberKind {
+					return vm.typeError("Operand must be a number.")
+				}
+				vm.push(NumberValue(-operand.number))
+			}
+		case OpEqual, OpNotEqual:
+			if vm.StackTop < 2 {
+				return InterpretRuntimeError
+			}
+			right := vm.pop()
+			left := vm.pop()
+			equal := left == right
+			if instruction == OpNotEqual {
+				equal = !equal
+			}
+			vm.push(BoolValue(equal))
+		case OpAdd, OpSubtract, OpMultiply, OpDivide, OpLess, OpGreater, OpLessEqual, OpGreaterEqual:
 			if vm.StackTop < 2 {
 				return InterpretRuntimeError
 			}
 			// The right operand was pushed last, so it is popped first.
-			b := vm.pop()
-			a := vm.pop()
+			right := vm.pop()
+			left := vm.pop()
+			if left.kind != numberKind || right.kind != numberKind {
+				return vm.typeError("Operands must be numbers.")
+			}
+			a, b := left.number, right.number
 			switch instruction {
 			case OpAdd:
-				vm.push(a + b)
+				vm.push(NumberValue(a + b))
 			case OpSubtract:
-				vm.push(a - b)
+				vm.push(NumberValue(a - b))
 			case OpMultiply:
-				vm.push(a * b)
+				vm.push(NumberValue(a * b))
 			case OpDivide:
-				vm.push(a / b)
+				vm.push(NumberValue(a / b))
+			case OpLess:
+				vm.push(BoolValue(a < b))
+			case OpGreater:
+				vm.push(BoolValue(a > b))
+			case OpLessEqual:
+				vm.push(BoolValue(a <= b))
+			case OpGreaterEqual:
+				vm.push(BoolValue(a >= b))
 			}
 		case OpReturn:
 			if vm.StackTop < 1 {
@@ -119,5 +162,11 @@ func (vm *VM) run() InterpretResult {
 			return InterpretRuntimeError
 		}
 	}
+	return InterpretRuntimeError
+}
+
+func (vm *VM) typeError(message string) InterpretResult {
+	line, _ := vm.Chunk.GetLine(vm.IP - 1)
+	fmt.Fprintf(os.Stderr, "[line %d] Runtime error: %s\n", line, message)
 	return InterpretRuntimeError
 }

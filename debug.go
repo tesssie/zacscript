@@ -35,6 +35,26 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		fmt.Println("OP_MULTIPLY")
 	case OpDivide:
 		fmt.Println("OP_DIVIDE")
+	case OpNil:
+		fmt.Println("OP_NIL")
+	case OpTrue:
+		fmt.Println("OP_TRUE")
+	case OpFalse:
+		fmt.Println("OP_FALSE")
+	case OpNot:
+		fmt.Println("OP_NOT")
+	case OpEqual:
+		fmt.Println("OP_EQUAL")
+	case OpNotEqual:
+		fmt.Println("OP_NOT_EQUAL")
+	case OpLess:
+		fmt.Println("OP_LESS")
+	case OpGreater:
+		fmt.Println("OP_GREATER")
+	case OpLessEqual:
+		fmt.Println("OP_LESS_EQUAL")
+	case OpGreaterEqual:
+		fmt.Println("OP_GREATER_EQUAL")
 	case OpReturn:
 		fmt.Println("OP_RETURN")
 	default:

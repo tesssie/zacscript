@@ -73,6 +73,46 @@ func TestScannerTokens(t *testing.T) {
 	}
 }
 
+func TestScannerInterpolation(t *testing.T) {
+	t.Run("multiple expressions", func(t *testing.T) {
+		checkTokens(t, `"${drink} will be ready in ${steep + cool} minutes."`, []Token{
+			{TokenStringStart, `"`, 1}, {TokenInterpStart, "${", 1},
+			{TokenIdentifier, "drink", 1}, {TokenInterpEnd, "}", 1},
+			{TokenStringText, " will be ready in ", 1}, {TokenInterpStart, "${", 1},
+			{TokenIdentifier, "steep", 1}, {TokenPlus, "+", 1}, {TokenIdentifier, "cool", 1},
+			{TokenInterpEnd, "}", 1}, {TokenStringText, " minutes.", 1},
+			{TokenStringEnd, `"`, 1}, {TokenEOF, "", 1},
+		})
+	})
+	t.Run("nested strings and braces", func(t *testing.T) {
+		checkTokens(t, `"Nested ${"interpolation?! Are you ${"mad?!"}"}" "${{x}}"`, []Token{
+			{TokenStringStart, `"`, 1}, {TokenStringText, "Nested ", 1},
+			{TokenInterpStart, "${", 1}, {TokenStringStart, `"`, 1},
+			{TokenStringText, "interpolation?! Are you ", 1}, {TokenInterpStart, "${", 1},
+			{TokenString, `"mad?!"`, 1}, {TokenInterpEnd, "}", 1}, {TokenStringEnd, `"`, 1},
+			{TokenInterpEnd, "}", 1}, {TokenStringEnd, `"`, 1},
+			{TokenStringStart, `"`, 1}, {TokenInterpStart, "${", 1},
+			{TokenLeftBrace, "{", 1}, {TokenIdentifier, "x", 1}, {TokenRightBrace, "}", 1},
+			{TokenInterpEnd, "}", 1}, {TokenStringEnd, `"`, 1}, {TokenEOF, "", 1},
+		})
+	})
+	t.Run("line tracking and unterminated interpolation", func(t *testing.T) {
+		checkTokens(t, "\"a\n${x // }\n", []Token{
+			{TokenStringStart, `"`, 1}, {TokenStringText, "a\n", 2},
+			{TokenInterpStart, "${", 2}, {TokenIdentifier, "x", 2},
+			{TokenError, "Unterminated interpolation.", 3}, {TokenEOF, "", 3},
+		})
+	})
+	t.Run("unterminated interpolated string", func(t *testing.T) {
+		checkTokens(t, `"${x} tail`, []Token{
+			{TokenStringStart, `"`, 1}, {TokenInterpStart, "${", 1},
+			{TokenIdentifier, "x", 1}, {TokenInterpEnd, "}", 1},
+			{TokenStringText, " tail", 1}, {TokenError, "Unterminated string.", 1},
+			{TokenEOF, "", 1},
+		})
+	})
+}
+
 func TestScannerKeywords(t *testing.T) {
 	for _, test := range []struct {
 		word string

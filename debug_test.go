@@ -4,8 +4,8 @@ import "fmt"
 
 func ExampleDisassembleChunk() {
 	var chunk Chunk
-	chunk.AddConstant(9.75)
-	constant := chunk.AddConstant(1.2)
+	chunk.AddConstant(NumberValue(9.75))
+	constant := chunk.AddConstant(NumberValue(1.2))
 	chunk.Write(OpReturn, 7)
 	chunk.Write(255, 7) // An unknown opcode should be visible, not silently skipped.
 	chunk.Write(OpConstant, 21)
@@ -52,9 +52,9 @@ func ExampleDisassembleInstruction() {
 
 func ExampleDisassembleInstruction_constant() {
 	var chunk Chunk
-	chunk.AddConstant(9.75)
-	chunk.AddConstant(1.2)
-	constant := chunk.AddConstant(-42.5)
+	chunk.AddConstant(NumberValue(9.75))
+	chunk.AddConstant(NumberValue(1.2))
+	constant := chunk.AddConstant(NumberValue(-42.5))
 	chunk.Write(OpReturn, 11)
 	chunk.Write(OpConstant, 11)
 	// Distinct operand metadata checks comparison with the previous byte,
@@ -74,10 +74,10 @@ func ExampleDisassembleInstruction_constant() {
 func ExampleDisassembleChunk_constantBoundary() {
 	var chunk Chunk
 	chunk.Constants.Values = make([]Value, 255)
-	if err := chunk.WriteConstant(1.25, 7); err != nil {
+	if err := chunk.WriteConstant(NumberValue(1.25), 7); err != nil {
 		panic(err)
 	}
-	if err := chunk.WriteConstant(-42.5, 19); err != nil {
+	if err := chunk.WriteConstant(NumberValue(-42.5), 19); err != nil {
 		panic(err)
 	}
 	chunk.Write(OpReturn, 19)
@@ -94,7 +94,7 @@ func ExampleDisassembleInstruction_constantLong() {
 	var chunk Chunk
 	chunk.Constants.Values = make([]Value, 0x010203)
 	chunk.Write(OpReturn, 7)
-	if err := chunk.WriteConstant(-42.5, 19); err != nil {
+	if err := chunk.WriteConstant(NumberValue(-42.5), 19); err != nil {
 		panic(err)
 	}
 	chunk.Write(OpReturn, 19)

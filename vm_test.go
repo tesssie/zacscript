@@ -30,7 +30,7 @@ func TestVMInterpretChunk(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var chunk Chunk
-			chunk.AddConstant(9.5)
+			chunk.AddConstant(NumberValue(9.5))
 			for _, b := range test.code {
 				chunk.Write(b, 123)
 			}
@@ -46,12 +46,12 @@ func TestVMInterpretChunk(t *testing.T) {
 
 func TestVMInterpretChunkReuse(t *testing.T) {
 	var valid Chunk
-	if err := valid.WriteConstant(1.25, 7); err != nil {
+	if err := valid.WriteConstant(NumberValue(1.25), 7); err != nil {
 		t.Fatal(err)
 	}
 	valid.Write(OpReturn, 7)
 	var invalid Chunk
-	if err := invalid.WriteConstant(99, 19); err != nil {
+	if err := invalid.WriteConstant(NumberValue(99), 19); err != nil {
 		t.Fatal(err)
 	}
 	invalid.Write(255, 19)
@@ -76,11 +76,11 @@ func TestVMInterpretChunkReuse(t *testing.T) {
 
 func ExampleVM_InterpretChunk_constants() {
 	var chunk Chunk
-	chunk.AddConstant(99) // Unused: execution must read the specified index.
-	if err := chunk.WriteConstant(-42.5, 7); err != nil {
+	chunk.AddConstant(NumberValue(99)) // Unused: execution must read the specified index.
+	if err := chunk.WriteConstant(NumberValue(-42.5), 7); err != nil {
 		panic(err)
 	}
-	if err := chunk.WriteConstant(1.25, 19); err != nil {
+	if err := chunk.WriteConstant(NumberValue(1.25), 19); err != nil {
 		panic(err)
 	}
 	chunk.Write(OpReturn, 19)
@@ -96,7 +96,7 @@ func ExampleVM_InterpretChunk_constants() {
 func ExampleVM_InterpretChunk_arithmetic() {
 	for _, test := range []struct {
 		name string
-		a, b Value
+		a, b float64
 		op   byte
 	}{
 		{"add", 1.25, 2.5, OpAdd},
@@ -105,7 +105,7 @@ func ExampleVM_InterpretChunk_arithmetic() {
 		{"divide", 7, 2, OpDivide},
 	} {
 		var chunk Chunk
-		for _, value := range []Value{test.a, test.b} {
+		for _, value := range []Value{NumberValue(test.a), NumberValue(test.b)} {
 			if err := chunk.WriteConstant(value, 7); err != nil {
 				panic(err)
 			}
@@ -127,7 +127,7 @@ func ExampleVM_InterpretChunk_arithmetic() {
 
 func ExampleVM_InterpretChunk_trace() {
 	var chunk Chunk
-	for _, value := range []Value{6, 2} {
+	for _, value := range []Value{NumberValue(6), NumberValue(2)} {
 		if err := chunk.WriteConstant(value, 7); err != nil {
 			panic(err)
 		}
@@ -159,7 +159,7 @@ func ExampleVM_InterpretChunk_stackLimit() {
 	for _, count := range []int{256, 257} {
 		var chunk Chunk
 		for i := 0; i < count; i++ {
-			if err := chunk.WriteConstant(Value(i+1), 7); err != nil {
+			if err := chunk.WriteConstant(NumberValue(float64(i+1)), 7); err != nil {
 				panic(err)
 			}
 		}
@@ -180,7 +180,7 @@ func ExampleVM_InterpretChunk_constantLong() {
 	var chunk Chunk
 	// The next index is 0x010203: each of its three bytes matters.
 	chunk.Constants.Values = make([]Value, 0x010203)
-	if err := chunk.WriteConstant(-42.5, 7); err != nil {
+	if err := chunk.WriteConstant(NumberValue(-42.5), 7); err != nil {
 		panic(err)
 	}
 	chunk.Write(OpNegate, 7)

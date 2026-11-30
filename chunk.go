@@ -13,6 +13,16 @@ const OpAdd byte = 4
 const OpSubtract byte = 5
 const OpMultiply byte = 6
 const OpDivide byte = 7
+const OpNil byte = 8
+const OpTrue byte = 9
+const OpFalse byte = 10
+const OpNot byte = 11
+const OpEqual byte = 12
+const OpLess byte = 13
+const OpGreater byte = 14
+const OpLessEqual byte = 15
+const OpGreaterEqual byte = 16
+const OpNotEqual byte = 17
 
 type LineEntry struct {
 	Offset int

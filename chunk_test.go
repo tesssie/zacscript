@@ -78,7 +78,7 @@ func TestChunkAddConstant(t *testing.T) {
 		t.Fatal("a new chunk must have no constants")
 	}
 
-	want := []Value{1.25, -42, 1.25}
+	want := []Value{NumberValue(1.25), NumberValue(-42), NumberValue(1.25)}
 	for i, value := range want {
 		chunk.Write(OpReturn, 100+i)
 		index := chunk.AddConstant(value)
@@ -118,10 +118,10 @@ func TestChunkWriteConstant(t *testing.T) {
 			var chunk Chunk
 			chunk.Constants.Values = make([]Value, test.index)
 			if test.index > 0 {
-				chunk.Constants.Values[test.index-1] = 9.75
+				chunk.Constants.Values[test.index-1] = NumberValue(9.75)
 			}
 			chunk.Write(OpReturn, 7)
-			if err := chunk.WriteConstant(-42.5, 19); err != nil {
+			if err := chunk.WriteConstant(NumberValue(-42.5), 19); err != nil {
 				t.Fatal(err)
 			}
 			chunk.Write(OpReturn, 19)
@@ -131,10 +131,10 @@ func TestChunkWriteConstant(t *testing.T) {
 			if !bytes.Equal(chunk.Code, wantCode) {
 				t.Fatalf("stored bytes = %v, want %v", chunk.Code, wantCode)
 			}
-			if len(chunk.Constants.Values) != test.index+1 || chunk.Constants.Values[test.index] != -42.5 {
+			if len(chunk.Constants.Values) != test.index+1 || chunk.Constants.Values[test.index] != NumberValue(-42.5) {
 				t.Fatalf("constant not appended at index %d", test.index)
 			}
-			if test.index > 0 && chunk.Constants.Values[test.index-1] != 9.75 {
+			if test.index > 0 && chunk.Constants.Values[test.index-1] != NumberValue(9.75) {
 				t.Fatal("an existing constant was overwritten")
 			}
 			for offset := range chunk.Code {
