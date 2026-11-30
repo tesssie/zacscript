@@ -11,6 +11,11 @@ func ExampleDisassembleChunk() {
 	chunk.Write(OpConstant, 21)
 	chunk.Write(byte(constant), 21)
 	chunk.Write(OpReturn, 34)
+	chunk.Write(OpNegate, 34)
+	chunk.Write(OpAdd, 34)
+	chunk.Write(OpSubtract, 34)
+	chunk.Write(OpMultiply, 34)
+	chunk.Write(OpDivide, 34)
 
 	DisassembleChunk(&chunk, "example")
 	// Output:
@@ -19,6 +24,11 @@ func ExampleDisassembleChunk() {
 	// 0001    | Unknown opcode 255
 	// 0002   21 OP_CONSTANT         1 '1.2'
 	// 0004   34 OP_RETURN
+	// 0005    | OP_NEGATE
+	// 0006    | OP_ADD
+	// 0007    | OP_SUBTRACT
+	// 0008    | OP_MULTIPLY
+	// 0009    | OP_DIVIDE
 }
 
 func ExampleDisassembleChunk_empty() {

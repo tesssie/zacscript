@@ -1,0 +1,194 @@
+package main
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestVMInterpret(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		code []byte
+		want InterpretResult
+	}{
+		{"empty return", []byte{OpReturn}, InterpretRuntimeError},
+		{"stop at return", []byte{OpConstant, 0, OpReturn, 255}, InterpretOK},
+		{"unsupported opcode", []byte{255, OpReturn}, InterpretRuntimeError},
+		{"no return", nil, InterpretRuntimeError},
+		{"missing return after value", []byte{OpConstant, 0}, InterpretRuntimeError},
+		{"missing constant index", []byte{OpConstant}, InterpretRuntimeError},
+		{"invalid constant index", []byte{OpConstant, 1, OpReturn}, InterpretRuntimeError},
+		{"missing long index", []byte{OpConstantLong}, InterpretRuntimeError},
+		{"one-byte long index", []byte{OpConstantLong, 0}, InterpretRuntimeError},
+		{"two-byte long index", []byte{OpConstantLong, 0, 0}, InterpretRuntimeError},
+		{"invalid long index", []byte{OpConstantLong, 0, 0, 1}, InterpretRuntimeError},
+		{"negate underflow", []byte{OpNegate}, InterpretRuntimeError},
+		{"add underflow", []byte{OpConstant, 0, OpAdd}, InterpretRuntimeError},
+		{"subtract underflow", []byte{OpConstant, 0, OpSubtract}, InterpretRuntimeError},
+		{"multiply underflow", []byte{OpConstant, 0, OpMultiply}, InterpretRuntimeError},
+		{"divide underflow", []byte{OpConstant, 0, OpDivide}, InterpretRuntimeError},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var chunk Chunk
+			chunk.AddConstant(9.5)
+			for _, b := range test.code {
+				chunk.Write(b, 123)
+			}
+			for _, trace := range []bool{false, true} {
+				vm := VM{TraceExecution: trace}
+				if got := vm.Interpret(&chunk); got != test.want {
+					t.Fatalf("trace=%v: Interpret() = %v, want %v", trace, got, test.want)
+				}
+			}
+		})
+	}
+}
+
+func TestVMInterpretReuse(t *testing.T) {
+	var valid Chunk
+	if err := valid.WriteConstant(1.25, 7); err != nil {
+		t.Fatal(err)
+	}
+	valid.Write(OpReturn, 7)
+	var invalid Chunk
+	if err := invalid.WriteConstant(99, 19); err != nil {
+		t.Fatal(err)
+	}
+	invalid.Write(255, 19)
+	var emptyReturn Chunk
+	emptyReturn.Write(OpReturn, 30)
+
+	var vm VM
+	if got := vm.Interpret(&valid); got != InterpretOK {
+		t.Fatalf("first interpretation = %v, want success", got)
+	}
+	if got := vm.Interpret(&invalid); got != InterpretRuntimeError {
+		t.Fatalf("second interpretation = %v, want runtime error", got)
+	}
+	// A value left by the failed call must not leak into a new interpretation.
+	if got := vm.Interpret(&emptyReturn); got != InterpretRuntimeError {
+		t.Fatalf("return without a new value = %v, want runtime error", got)
+	}
+	if got := vm.Interpret(&valid); got != InterpretOK {
+		t.Fatalf("interpretation after failure = %v, want success", got)
+	}
+}
+
+func ExampleVM_Interpret_constants() {
+	var chunk Chunk
+	chunk.AddConstant(99) // Unused: execution must read the specified index.
+	if err := chunk.WriteConstant(-42.5, 7); err != nil {
+		panic(err)
+	}
+	if err := chunk.WriteConstant(1.25, 19); err != nil {
+		panic(err)
+	}
+	chunk.Write(OpReturn, 19)
+
+	var vm VM
+	result := vm.Interpret(&chunk)
+	fmt.Println("Success:", result == InterpretOK)
+	// Output:
+	// 1.25
+	// Success: true
+}
+
+func ExampleVM_Interpret_arithmetic() {
+	for _, test := range []struct {
+		name string
+		a, b Value
+		op   byte
+	}{
+		{"add", 1.25, 2.5, OpAdd},
+		{"subtract", 9, 2, OpSubtract},
+		{"multiply", -3, 2.5, OpMultiply},
+		{"divide", 7, 2, OpDivide},
+	} {
+		var chunk Chunk
+		for _, value := range []Value{test.a, test.b} {
+			if err := chunk.WriteConstant(value, 7); err != nil {
+				panic(err)
+			}
+		}
+		chunk.Write(test.op, 7)
+		chunk.Write(OpReturn, 7)
+		fmt.Print(test.name, ": ")
+		var vm VM
+		if vm.Interpret(&chunk) != InterpretOK {
+			panic("arithmetic failed")
+		}
+	}
+	// Output:
+	// add: 3.75
+	// subtract: 7
+	// multiply: -7.5
+	// divide: 3.5
+}
+
+func ExampleVM_Interpret_trace() {
+	var chunk Chunk
+	for _, value := range []Value{6, 2} {
+		if err := chunk.WriteConstant(value, 7); err != nil {
+			panic(err)
+		}
+	}
+	chunk.Write(OpSubtract, 7)
+	chunk.Write(OpNegate, 7)
+	chunk.Write(OpReturn, 7)
+	chunk.Write(OpAdd, 7) // Unreachable: it must not appear in the trace.
+	vm := VM{TraceExecution: true}
+	if vm.Interpret(&chunk) != InterpretOK {
+		panic("traced execution failed")
+	}
+	// Output:
+	// stack:
+	// 0000    7 OP_CONSTANT         0 '6'
+	// stack: [ 6 ]
+	// 0002    | OP_CONSTANT         1 '2'
+	// stack: [ 6 ] [ 2 ]
+	// 0004    | OP_SUBTRACT
+	// stack: [ 4 ]
+	// 0005    | OP_NEGATE
+	// stack: [ -4 ]
+	// 0006    | OP_RETURN
+	// -4
+}
+
+func ExampleVM_Interpret_stackLimit() {
+	var vm VM
+	for _, count := range []int{256, 257} {
+		var chunk Chunk
+		for i := 0; i < count; i++ {
+			if err := chunk.WriteConstant(Value(i+1), 7); err != nil {
+				panic(err)
+			}
+		}
+		chunk.Write(OpReturn, 7)
+		fmt.Printf("%d values:\n", count)
+		result := vm.Interpret(&chunk)
+		fmt.Println("Success:", result == InterpretOK)
+	}
+	// Output:
+	// 256 values:
+	// 256
+	// Success: true
+	// 257 values:
+	// Success: false
+}
+
+func ExampleVM_Interpret_constantLong() {
+	var chunk Chunk
+	// The next index is 0x010203: each of its three bytes matters.
+	chunk.Constants.Values = make([]Value, 0x010203)
+	if err := chunk.WriteConstant(-42.5, 7); err != nil {
+		panic(err)
+	}
+	chunk.Write(OpNegate, 7)
+	chunk.Write(OpReturn, 7)
+	var vm VM
+	if vm.Interpret(&chunk) != InterpretOK {
+		panic("long constant execution failed")
+	}
+	// Output:
+	// 42.5
+}

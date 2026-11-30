@@ -8,6 +8,11 @@ import (
 const OpReturn byte = 0
 const OpConstant byte = 1
 const OpConstantLong byte = 2
+const OpNegate byte = 3
+const OpAdd byte = 4
+const OpSubtract byte = 5
+const OpMultiply byte = 6
+const OpDivide byte = 7
 
 type LineEntry struct {
 	Offset int

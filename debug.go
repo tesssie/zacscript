@@ -22,9 +22,19 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 	instruction := chunk.Code[offset]
 	switch instruction {
 	case OpConstant:
-		return constantInstruction("OP_CONSTANT", chunk, offset)
+		return constantInstruction("OP_CONSTANT", chunk, offset, 1)
 	case OpConstantLong:
-		return constantLongInstruction("OP_CONSTANT_LONG", chunk, offset)
+		return constantInstruction("OP_CONSTANT_LONG", chunk, offset, 3)
+	case OpNegate:
+		fmt.Println("OP_NEGATE")
+	case OpAdd:
+		fmt.Println("OP_ADD")
+	case OpSubtract:
+		fmt.Println("OP_SUBTRACT")
+	case OpMultiply:
+		fmt.Println("OP_MULTIPLY")
+	case OpDivide:
+		fmt.Println("OP_DIVIDE")
 	case OpReturn:
 		fmt.Println("OP_RETURN")
 	default:
@@ -33,20 +43,21 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 	return offset + 1
 }
 
-func constantInstruction(name string, chunk *Chunk, offset int) int {
-	constant := chunk.Code[offset+1]
+func constantInstruction(name string, chunk *Chunk, offset int, operandBytes int) int {
+	if len(chunk.Code)-offset-1 < operandBytes {
+		fmt.Printf("%-16s <missing operand>\n", name)
+		return len(chunk.Code)
+	}
+	constant := 0
+	for i := 1; i <= operandBytes; i++ {
+		constant = constant<<8 | int(chunk.Code[offset+i])
+	}
+	if constant >= len(chunk.Constants.Values) {
+		fmt.Printf("%-16s %4d <invalid constant index>\n", name, constant)
+		return offset + 1 + operandBytes
+	}
 	fmt.Printf("%-16s %4d '", name, constant)
 	PrintValue(chunk.Constants.Values[constant])
 	fmt.Println("'")
-	return offset + 2
-}
-
-func constantLongInstruction(name string, chunk *Chunk, offset int) int {
-	constant := int(chunk.Code[offset+1])<<16 |
-		int(chunk.Code[offset+2])<<8 |
-		int(chunk.Code[offset+3])
-	fmt.Printf("%-16s %4d '", name, constant)
-	PrintValue(chunk.Constants.Values[constant])
-	fmt.Println("'")
-	return offset + 4
+	return offset + 1 + operandBytes
 }
