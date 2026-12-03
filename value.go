@@ -8,12 +8,14 @@ const (
 	nilKind    valueKind = 0
 	numberKind valueKind = 1
 	boolKind   valueKind = 2
+	stringKind valueKind = 3
 )
 
 // Value carries the runtime type alongside its data. The zero value is nil.
 type Value struct {
-	kind    valueKind
+	object  *ObjString
 	number  float64
+	kind    valueKind
 	boolean bool
 }
 
@@ -23,6 +25,14 @@ func NumberValue(number float64) Value {
 
 func BoolValue(boolean bool) Value {
 	return Value{kind: boolKind, boolean: boolean}
+}
+
+func StringValue(text string) Value {
+	return internedStringValue(&ObjString{text: text, hash: hashString(text)})
+}
+
+func internedStringValue(object *ObjString) Value {
+	return Value{kind: stringKind, object: object}
 }
 
 func (v Value) isFalsey() bool {
@@ -45,5 +55,7 @@ func PrintValue(value Value) {
 		fmt.Printf("%g", value.number)
 	case boolKind:
 		fmt.Print(value.boolean)
+	case stringKind:
+		fmt.Print(value.object.text)
 	}
 }

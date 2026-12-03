@@ -76,8 +76,14 @@ func constantInstruction(name string, chunk *Chunk, offset int, operandBytes int
 		fmt.Printf("%-16s %4d <invalid constant index>\n", name, constant)
 		return offset + 1 + operandBytes
 	}
-	fmt.Printf("%-16s %4d '", name, constant)
-	PrintValue(chunk.Constants.Values[constant])
-	fmt.Println("'")
+	value := chunk.Constants.Values[constant]
+	fmt.Printf("%-16s %4d ", name, constant)
+	if value.kind == stringKind {
+		fmt.Printf("%q\n", value.object.text)
+	} else {
+		fmt.Print("'")
+		PrintValue(value)
+		fmt.Println("'")
+	}
 	return offset + 1 + operandBytes
 }

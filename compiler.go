@@ -23,6 +23,7 @@ type parser struct {
 	current          Token
 	previous         Token
 	chunk            *Chunk
+	strings          *Table
 	hadError         bool
 	firstConditional Token
 }
@@ -49,6 +50,7 @@ func init() {
 	expressionRules[TokenGreaterEqual] = parseRule{infix: (*parser).binary, precedence: precComparison}
 	expressionRules[TokenQuestion] = parseRule{infix: (*parser).conditional, precedence: precConditional}
 	expressionRules[TokenNumber] = parseRule{prefix: (*parser).number}
+	expressionRules[TokenString] = parseRule{prefix: (*parser).stringLiteral}
 	expressionRules[TokenLeftParen] = parseRule{prefix: (*parser).grouping}
 	expressionRules[TokenMinus] = parseRule{prefix: (*parser).unary, infix: (*parser).binary, precedence: precTerm}
 	expressionRules[TokenPlus] = parseRule{infix: (*parser).binary, precedence: precTerm}
@@ -63,8 +65,8 @@ func ruleFor(kind TokenType) parseRule {
 	return expressionRules[kind]
 }
 
-func compile(source string, chunk *Chunk) bool {
-	p := parser{scanner: NewScanner(source), chunk: chunk}
+func compile(source string, chunk *Chunk, strings *Table) bool {
+	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings}
 	p.advance()
 	p.parsePrecedence(precConditional)
 	p.consume(TokenEOF, "Expect end of expression.")
@@ -141,6 +143,15 @@ func (p *parser) number() {
 		return
 	}
 	if err := p.chunk.WriteConstant(NumberValue(value), token.Line); err != nil {
+		p.errorAt(token, err.Error())
+	}
+}
+
+func (p *parser) stringLiteral() {
+	token := p.previous
+	// Leave out the surrounding quotes. The table copies a new lexeme.
+	text := token.Lexeme[1 : len(token.Lexeme)-1]
+	if err := p.chunk.WriteConstant(p.strings.intern(text, true), token.Line); err != nil {
 		p.errorAt(token, err.Error())
 	}
 }

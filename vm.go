@@ -21,15 +21,16 @@ type VM struct {
 	Stack          [StackMax]Value
 	StackTop       int // Index of the next unused stack slot.
 	TraceExecution bool
+	strings        Table
 }
 
 // Interpret compiles and executes a single expression.
 func (vm *VM) Interpret(source string) InterpretResult {
 	var chunk Chunk
-	if !compile(source, &chunk) {
+	if !compile(source, &chunk, &vm.strings) {
 		return InterpretCompileError
 	}
-	return vm.InterpretChunk(&chunk)
+	return vm.interpretChunk(&chunk, true)
 }
 
 // InterpretChunk executes a non-nil chunk, starting at its first byte.
@@ -37,10 +38,15 @@ func (vm *VM) Interpret(source string) InterpretResult {
 // top value before stopping. Invalid bytecode, stack underflow/overflow, or
 // reaching the end without OpReturn produce InterpretRuntimeError.
 func (vm *VM) InterpretChunk(chunk *Chunk) InterpretResult {
+	return vm.interpretChunk(chunk, false)
+}
+
+func (vm *VM) interpretChunk(chunk *Chunk, constantsInterned bool) InterpretResult {
 	vm.Chunk = chunk
 	vm.IP = 0
+	clear(vm.Stack[:vm.StackTop])
 	vm.StackTop = 0
-	return vm.run()
+	return vm.run(constantsInterned)
 }
 
 // Callers check that there is room before pushing and a value before popping.
@@ -51,10 +57,12 @@ func (vm *VM) push(value Value) {
 
 func (vm *VM) pop() Value {
 	vm.StackTop--
-	return vm.Stack[vm.StackTop]
+	value := vm.Stack[vm.StackTop]
+	vm.Stack[vm.StackTop] = Value{}
+	return value
 }
 
-func (vm *VM) run() InterpretResult {
+func (vm *VM) run(constantsInterned bool) InterpretResult {
 	for vm.IP < len(vm.Chunk.Code) {
 		if vm.TraceExecution {
 			fmt.Print("stack:")
@@ -88,6 +96,9 @@ func (vm *VM) run() InterpretResult {
 				return InterpretRuntimeError
 			}
 			constant := vm.Chunk.Constants.Values[index]
+			if !constantsInterned && constant.kind == stringKind {
+				constant = vm.strings.intern(constant.object.text, false)
+			}
 			vm.push(constant)
 		case OpNil, OpTrue, OpFalse:
 			if vm.StackTop == StackMax {
@@ -129,7 +140,14 @@ func (vm *VM) run() InterpretResult {
 			// The right operand was pushed last, so it is popped first.
 			right := vm.pop()
 			left := vm.pop()
+			if instruction == OpAdd && left.kind == stringKind && right.kind == stringKind {
+				vm.push(vm.strings.intern(left.object.text+right.object.text, false))
+				continue
+			}
 			if left.kind != numberKind || right.kind != numberKind {
+				if instruction == OpAdd {
+					return vm.typeError("Operands must be two numbers or two strings.")
+				}
 				return vm.typeError("Operands must be numbers.")
 			}
 			a, b := left.number, right.number
