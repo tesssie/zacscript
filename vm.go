@@ -170,6 +170,29 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			} else {
 				vm.Stack[slot] = vm.Stack[vm.StackTop-1]
 			}
+		case OpDup:
+			if vm.StackTop == 0 {
+				return InterpretRuntimeError
+			}
+			vm.push(vm.Stack[vm.StackTop-1])
+		case OpJump, OpJumpIfFalse:
+			distance, ok := vm.Chunk.readOperand(vm.IP, 2)
+			if !ok {
+				return InterpretRuntimeError
+			}
+			vm.IP += 2
+			if distance >= len(vm.Chunk.Code)-vm.IP {
+				return InterpretRuntimeError
+			}
+			if instruction == OpJumpIfFalse {
+				if vm.StackTop == 0 {
+					return InterpretRuntimeError
+				}
+				if !vm.Stack[vm.StackTop-1].isFalsey() {
+					continue
+				}
+			}
+			vm.IP += distance
 		case OpNil, OpTrue, OpFalse:
 			if instruction == OpNil {
 				vm.push(Value{})

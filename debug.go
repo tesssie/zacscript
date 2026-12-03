@@ -39,6 +39,10 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return localInstruction("OP_GET_LOCAL_LONG", chunk, offset, 3)
 	case OpSetLocalLong:
 		return localInstruction("OP_SET_LOCAL_LONG", chunk, offset, 3)
+	case OpJump:
+		return jumpInstruction("OP_JUMP", chunk, offset)
+	case OpJumpIfFalse:
+		return jumpInstruction("OP_JUMP_IF_FALSE", chunk, offset)
 	case OpNegate:
 		fmt.Println("OP_NEGATE")
 	case OpAdd:
@@ -75,12 +79,25 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		fmt.Println("OP_PRINT")
 	case OpPop:
 		fmt.Println("OP_POP")
+	case OpDup:
+		fmt.Println("OP_DUP")
 	case OpHalt:
 		fmt.Println("OP_HALT")
 	default:
 		fmt.Printf("Unknown opcode %d\n", instruction)
 	}
 	return offset + 1
+}
+
+func jumpInstruction(name string, chunk *Chunk, offset int) int {
+	distance, ok := chunk.readOperand(offset+1, 2)
+	if !ok {
+		fmt.Printf("%-16s <missing operand>\n", name)
+		return len(chunk.Code)
+	}
+	next := offset + 3
+	fmt.Printf("%-16s %4d -> %d\n", name, offset, next+distance)
+	return next
 }
 
 func localInstruction(name string, chunk *Chunk, offset, operandBytes int) int {

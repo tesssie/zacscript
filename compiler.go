@@ -81,7 +81,9 @@ func compile(source string, chunk *Chunk, strings *Table, globals *globalTable, 
 	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings, globals: globals, lint: lint}
 	p.advance()
 	// Preserve the original single-expression mode when there is no semicolon.
-	if p.current.Type != TokenPrint && p.current.Type != TokenVar && p.current.Type != TokenLeftBrace {
+	switch p.current.Type {
+	case TokenPrint, TokenVar, TokenLeftBrace, TokenIf, TokenSwitch:
+	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
 			p.advance()
@@ -171,7 +173,7 @@ func (p *parser) synchronize() {
 			return
 		}
 		switch p.current.Type {
-		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenWhile, TokenPrint, TokenReturn, TokenLeftBrace:
+		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenPrint, TokenReturn, TokenLeftBrace:
 			return
 		}
 		p.advance()
@@ -179,6 +181,14 @@ func (p *parser) synchronize() {
 }
 
 func (p *parser) statement() {
+	if p.match(TokenIf) {
+		p.ifStatement()
+		return
+	}
+	if p.match(TokenSwitch) {
+		p.switchStatement()
+		return
+	}
 	if p.match(TokenLeftBrace) {
 		p.block()
 		return
@@ -192,6 +202,108 @@ func (p *parser) statement() {
 	p.parsePrecedence(precAssignment)
 	p.consume(TokenSemicolon, "Expect ';' after expression.")
 	p.chunk.Write(OpPop, p.previous.Line)
+}
+
+func (p *parser) ifStatement() {
+	keyword := p.previous
+	p.consume(TokenLeftParen, "Expect '(' after 'if'.")
+	p.parsePrecedence(precAssignment)
+	p.consume(TokenRightParen, "Expect ')' after condition.")
+	if p.panicMode {
+		return
+	}
+
+	falseJump := p.emitJump(OpJumpIfFalse, keyword.Line)
+	p.chunk.Write(OpPop, keyword.Line)
+	p.statement()
+	if p.panicMode {
+		return
+	}
+	endJump := p.emitJump(OpJump, keyword.Line)
+	p.patchJump(falseJump, keyword)
+	p.chunk.Write(OpPop, keyword.Line)
+
+	if p.match(TokenElse) {
+		p.statement()
+	}
+	p.patchJump(endJump, keyword)
+}
+
+func (p *parser) switchStatement() {
+	keyword := p.previous
+	p.consume(TokenLeftParen, "Expect '(' after 'switch'.")
+	p.parsePrecedence(precAssignment)
+	p.consume(TokenRightParen, "Expect ')' after switch value.")
+	p.consume(TokenLeftBrace, "Expect '{' before switch cases.")
+	if p.panicMode {
+		return
+	}
+
+	var endJumps []int
+	for p.match(TokenCase) {
+		label := p.previous
+		p.chunk.Write(OpDup, label.Line)
+		p.parsePrecedence(precAssignment)
+		p.consume(TokenColon, "Expect ':' after case value.")
+		if p.panicMode {
+			return
+		}
+		p.chunk.Write(OpEqual, label.Line)
+		nextCase := p.emitJump(OpJumpIfFalse, label.Line)
+		p.chunk.Write(OpPop, label.Line) // Discard the comparison result.
+		p.chunk.Write(OpPop, label.Line) // Discard the switch value before running the body.
+		p.switchBody()
+		if p.panicMode {
+			return
+		}
+		endJumps = append(endJumps, p.emitJump(OpJump, label.Line))
+		p.patchJump(nextCase, label)
+		p.chunk.Write(OpPop, label.Line) // Keep the switch value for the next comparison.
+		if p.panicMode {
+			return
+		}
+	}
+
+	p.chunk.Write(OpPop, keyword.Line) // No case matched.
+	if p.match(TokenDefault) {
+		p.consume(TokenColon, "Expect ':' after 'default'.")
+		p.switchBody()
+		if p.current.Type == TokenCase || p.current.Type == TokenDefault {
+			p.errorAt(p.current, "The default clause must be last.")
+		}
+	}
+	p.consume(TokenRightBrace, "Expect '}' after switch cases.")
+	for _, jump := range endJumps {
+		p.patchJump(jump, keyword)
+	}
+}
+
+func (p *parser) switchBody() {
+	for !p.panicMode {
+		switch p.current.Type {
+		case TokenCase, TokenDefault, TokenRightBrace, TokenEOF:
+			return
+		}
+		p.statement()
+	}
+}
+
+func (p *parser) emitJump(opcode byte, line int) int {
+	p.chunk.Write(opcode, line)
+	operand := len(p.chunk.Code)
+	p.chunk.Write(0xFF, line)
+	p.chunk.Write(0xFF, line)
+	return operand
+}
+
+func (p *parser) patchJump(operand int, keyword Token) {
+	distance := len(p.chunk.Code) - (operand + 2)
+	if distance > 0xFFFF {
+		p.errorAt(keyword, "Too much code to jump over.")
+		return
+	}
+	p.chunk.Code[operand] = byte(distance >> 8)
+	p.chunk.Code[operand+1] = byte(distance)
 }
 
 func (p *parser) block() {
@@ -256,7 +368,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 		return
 	}
 	// Leave statement boundaries for synchronization.
-	if p.current.Type == TokenPrint || p.current.Type == TokenVar ||
+	if p.current.Type == TokenPrint || p.current.Type == TokenVar || p.current.Type == TokenIf || p.current.Type == TokenSwitch ||
 		p.current.Type == TokenLeftBrace || (p.scopeDepth > 0 && p.current.Type == TokenRightBrace) {
 		p.errorAt(p.current, "Expect expression.")
 		return
