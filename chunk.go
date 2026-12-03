@@ -39,6 +39,18 @@ type Chunk struct {
 	Code      []byte
 	Lines     []LineEntry
 	Constants ValueArray
+	globals   *globalTable
+}
+
+func (c *Chunk) readOperand(offset, width int) (int, bool) {
+	if len(c.Code)-offset < width {
+		return 0, false
+	}
+	value := 0
+	for _, b := range c.Code[offset : offset+width] {
+		value = value<<8 | int(b)
+	}
+	return value, true
 }
 
 func (c *Chunk) Write(b byte, line int) {

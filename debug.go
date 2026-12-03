@@ -26,11 +26,11 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 	case OpConstantLong:
 		return constantInstruction("OP_CONSTANT_LONG", chunk, offset, 3)
 	case OpGetGlobal:
-		return constantInstruction("OP_GET_GLOBAL", chunk, offset, 3)
+		return globalInstruction("OP_GET_GLOBAL", chunk, offset)
 	case OpSetGlobal:
-		return constantInstruction("OP_SET_GLOBAL", chunk, offset, 3)
+		return globalInstruction("OP_SET_GLOBAL", chunk, offset)
 	case OpDefineGlobal:
-		return constantInstruction("OP_DEFINE_GLOBAL", chunk, offset, 3)
+		return globalInstruction("OP_DEFINE_GLOBAL", chunk, offset)
 	case OpNegate:
 		fmt.Println("OP_NEGATE")
 	case OpAdd:
@@ -76,13 +76,10 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 }
 
 func constantInstruction(name string, chunk *Chunk, offset int, operandBytes int) int {
-	if len(chunk.Code)-offset-1 < operandBytes {
+	constant, ok := chunk.readOperand(offset+1, operandBytes)
+	if !ok {
 		fmt.Printf("%-16s <missing operand>\n", name)
 		return len(chunk.Code)
-	}
-	constant := 0
-	for i := 1; i <= operandBytes; i++ {
-		constant = constant<<8 | int(chunk.Code[offset+i])
 	}
 	if constant >= len(chunk.Constants.Values) {
 		fmt.Printf("%-16s %4d <invalid constant index>\n", name, constant)
@@ -98,4 +95,18 @@ func constantInstruction(name string, chunk *Chunk, offset int, operandBytes int
 		fmt.Println("'")
 	}
 	return offset + 1 + operandBytes
+}
+
+func globalInstruction(name string, chunk *Chunk, offset int) int {
+	id, ok := chunk.readOperand(offset+1, 3)
+	if !ok {
+		fmt.Printf("%-16s <missing operand>\n", name)
+		return len(chunk.Code)
+	}
+	if chunk.globals == nil || id >= len(chunk.globals.bindings) {
+		fmt.Printf("%-16s %4d <invalid global ID>\n", name, id)
+	} else {
+		fmt.Printf("%-16s %4d %q\n", name, id, chunk.globals.bindings[id].name)
+	}
+	return offset + 4
 }

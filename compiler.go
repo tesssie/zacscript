@@ -25,7 +25,7 @@ type parser struct {
 	previous         Token
 	chunk            *Chunk
 	strings          *Table
-	globalNames      map[string]int // Constant indices for this compilation.
+	globals          *globalTable
 	hadError         bool
 	panicMode        bool
 	firstConditional Token
@@ -68,8 +68,8 @@ func ruleFor(kind TokenType) parseRule {
 	return expressionRules[kind]
 }
 
-func compile(source string, chunk *Chunk, strings *Table) bool {
-	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings}
+func compile(source string, chunk *Chunk, strings *Table, globals *globalTable) bool {
+	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings, globals: globals}
 	p.advance()
 	// Preserve the original single-expression mode when there is no semicolon.
 	if p.current.Type != TokenPrint && p.current.Type != TokenVar {
@@ -247,20 +247,13 @@ func (p *parser) variable(canAssign bool) {
 }
 
 func (p *parser) emitGlobal(opcode byte, name Token) {
-	index, exists := p.globalNames[name.Lexeme]
-	if !exists {
-		var err error
-		index, err = p.chunk.addBytecodeConstant(p.strings.intern(name.Lexeme, true))
-		if err != nil {
-			p.errorAt(name, err.Error())
-			return
-		}
-		if p.globalNames == nil {
-			p.globalNames = make(map[string]int)
-		}
-		p.globalNames[name.Lexeme] = index
+	id, ok := p.globals.intern(name.Lexeme)
+	if !ok {
+		p.errorAt(name, "Too many global names.")
+		return
 	}
-	p.chunk.writeLongInstruction(opcode, index, name.Line)
+	p.chunk.globals = p.globals
+	p.chunk.writeLongInstruction(opcode, id, name.Line)
 }
 
 func (p *parser) number() {

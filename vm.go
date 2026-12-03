@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 )
 
 // InterpretResult describes the outcome of interpreting a chunk, not an OS exit code.
@@ -22,13 +23,41 @@ type VM struct {
 	StackTop       int // Index of the next unused stack slot.
 	TraceExecution bool
 	strings        Table
-	globals        Table
+	globals        globalTable
+}
+
+type globalBinding struct {
+	name    string
+	value   Value
+	defined bool
+}
+
+type globalTable struct {
+	ids      map[string]int
+	bindings []globalBinding
+}
+
+func (g *globalTable) intern(name string) (int, bool) {
+	if id, ok := g.ids[name]; ok {
+		return id, true
+	}
+	id := len(g.bindings)
+	if id > 0xFFFFFF {
+		return 0, false
+	}
+	if g.ids == nil {
+		g.ids = make(map[string]int)
+	}
+	name = strings.Clone(name)
+	g.ids[name] = id
+	g.bindings = append(g.bindings, globalBinding{name: name})
+	return id, true
 }
 
 // Interpret compiles and executes a script or a standalone expression.
 func (vm *VM) Interpret(source string) InterpretResult {
 	var chunk Chunk
-	if !compile(source, &chunk, &vm.strings) {
+	if !compile(source, &chunk, &vm.strings, &vm.globals) {
 		return InterpretCompileError
 	}
 	return vm.interpretChunk(&chunk, true)
@@ -37,8 +66,8 @@ func (vm *VM) Interpret(source string) InterpretResult {
 // InterpretChunk executes a non-nil chunk, starting at its first byte.
 // Each call starts with an empty stack. OpHalt ends a script quietly, and
 // OpReturn prints and pops the result of a standalone expression before stopping.
-// Invalid bytecode, stack underflow/overflow, or a missing terminator produce
-// InterpretRuntimeError.
+// Global operands refer to the VM that compiled the chunk. Invalid bytecode,
+// stack underflow/overflow, or a missing terminator produce InterpretRuntimeError.
 func (vm *VM) InterpretChunk(chunk *Chunk) InterpretResult {
 	return vm.interpretChunk(chunk, false)
 }
@@ -81,55 +110,47 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 		vm.IP++
 
 		switch instruction {
-		case OpConstant, OpConstantLong, OpGetGlobal, OpSetGlobal, OpDefineGlobal:
+		case OpConstant, OpConstantLong:
 			operandBytes := 1
 			if instruction != OpConstant {
 				operandBytes = 3
 			}
-			if len(vm.Chunk.Code)-vm.IP < operandBytes {
+			index, ok := vm.Chunk.readOperand(vm.IP, operandBytes)
+			if !ok || index >= len(vm.Chunk.Constants.Values) || vm.StackTop == StackMax {
 				return InterpretRuntimeError
 			}
-			index := 0
-			for i := 0; i < operandBytes; i++ {
-				index = index<<8 | int(vm.Chunk.Code[vm.IP])
-				vm.IP++
-			}
-			if index >= len(vm.Chunk.Constants.Values) {
-				return InterpretRuntimeError
-			}
+			vm.IP += operandBytes
 			constant := vm.Chunk.Constants.Values[index]
-			switch instruction {
-			case OpGetGlobal, OpSetGlobal, OpDefineGlobal:
-				if constant.kind != stringKind || constant.object == nil {
-					return InterpretRuntimeError
-				}
-				if instruction == OpDefineGlobal {
-					if vm.StackTop == 0 {
-						return InterpretRuntimeError
-					}
-					vm.globals.set(constant, vm.pop(), constant.object.hash)
-					continue
-				}
-				entry := vm.globals.lookup(constant, constant.object.hash)
-				if entry == nil {
-					return vm.runtimeError(fmt.Sprintf("Undefined variable '%s'.", constant.object.text))
-				}
-				if instruction == OpSetGlobal {
-					if vm.StackTop == 0 {
-						return InterpretRuntimeError
-					}
-					entry.value = vm.Stack[vm.StackTop-1]
-					continue
-				}
-				constant = entry.value
-			}
-			if vm.StackTop == StackMax {
-				return InterpretRuntimeError
-			}
 			if !constantsInterned && constant.kind == stringKind {
 				constant = vm.strings.intern(constant.object.text, false)
 			}
 			vm.push(constant)
+		case OpGetGlobal, OpSetGlobal, OpDefineGlobal:
+			id, ok := vm.Chunk.readOperand(vm.IP, 3)
+			if !ok || vm.Chunk.globals != &vm.globals || id >= len(vm.globals.bindings) {
+				return InterpretRuntimeError
+			}
+			vm.IP += 3
+			binding := &vm.globals.bindings[id]
+			if instruction != OpDefineGlobal && !binding.defined {
+				return vm.runtimeError(fmt.Sprintf("Undefined variable '%s'.", binding.name))
+			}
+			if instruction == OpGetGlobal {
+				if vm.StackTop == StackMax {
+					return InterpretRuntimeError
+				}
+				vm.push(binding.value)
+			} else {
+				if vm.StackTop == 0 {
+					return InterpretRuntimeError
+				}
+				if instruction == OpDefineGlobal {
+					binding.value = vm.pop()
+					binding.defined = true
+				} else {
+					binding.value = vm.Stack[vm.StackTop-1]
+				}
+			}
 		case OpNil, OpTrue, OpFalse:
 			if vm.StackTop == StackMax {
 				return InterpretRuntimeError

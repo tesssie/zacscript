@@ -192,3 +192,27 @@ func ExampleVM_InterpretChunk_constantLong() {
 	// Output:
 	// 42.5
 }
+
+// Global IDs stay stable across chunks and do not occupy constant slots.
+func TestGlobalBytecodeUsesVMIDs(t *testing.T) {
+	var vm VM
+	if vm.Interpret("var first; var score = 10;") != InterpretOK {
+		t.Fatal("could not initialize globals")
+	}
+	var chunk Chunk
+	if !compile("score = score;", &chunk, &vm.strings, &vm.globals) {
+		t.Fatal("could not compile assignment")
+	}
+	if len(chunk.Constants.Values) != 0 {
+		t.Fatal("global references used constant slots")
+	}
+	for _, offset := range []int{0, 4} {
+		id, ok := chunk.readOperand(offset+1, 3)
+		if !ok || id != 1 {
+			t.Fatalf("global operand at offset %d = (%d, %t), want (1, true)", offset, id, ok)
+		}
+	}
+	if vm.InterpretChunk(&chunk) != InterpretOK {
+		t.Fatal("could not execute a chunk using an existing global ID")
+	}
+}
