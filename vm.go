@@ -22,9 +22,10 @@ type VM struct {
 	StackTop       int // Index of the next unused stack slot.
 	TraceExecution bool
 	strings        Table
+	globals        Table
 }
 
-// Interpret compiles and executes a single expression.
+// Interpret compiles and executes a script or a standalone expression.
 func (vm *VM) Interpret(source string) InterpretResult {
 	var chunk Chunk
 	if !compile(source, &chunk, &vm.strings) {
@@ -34,9 +35,10 @@ func (vm *VM) Interpret(source string) InterpretResult {
 }
 
 // InterpretChunk executes a non-nil chunk, starting at its first byte.
-// Each call starts with an empty stack. For now, OpReturn prints and pops the
-// top value before stopping. Invalid bytecode, stack underflow/overflow, or
-// reaching the end without OpReturn produce InterpretRuntimeError.
+// Each call starts with an empty stack. OpHalt ends a script quietly, and
+// OpReturn prints and pops the result of a standalone expression before stopping.
+// Invalid bytecode, stack underflow/overflow, or a missing terminator produce
+// InterpretRuntimeError.
 func (vm *VM) InterpretChunk(chunk *Chunk) InterpretResult {
 	return vm.interpretChunk(chunk, false)
 }
@@ -79,12 +81,12 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 		vm.IP++
 
 		switch instruction {
-		case OpConstant, OpConstantLong:
+		case OpConstant, OpConstantLong, OpGetGlobal, OpSetGlobal, OpDefineGlobal:
 			operandBytes := 1
-			if instruction == OpConstantLong {
+			if instruction != OpConstant {
 				operandBytes = 3
 			}
-			if len(vm.Chunk.Code)-vm.IP < operandBytes || vm.StackTop == StackMax {
+			if len(vm.Chunk.Code)-vm.IP < operandBytes {
 				return InterpretRuntimeError
 			}
 			index := 0
@@ -96,6 +98,34 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				return InterpretRuntimeError
 			}
 			constant := vm.Chunk.Constants.Values[index]
+			switch instruction {
+			case OpGetGlobal, OpSetGlobal, OpDefineGlobal:
+				if constant.kind != stringKind || constant.object == nil {
+					return InterpretRuntimeError
+				}
+				if instruction == OpDefineGlobal {
+					if vm.StackTop == 0 {
+						return InterpretRuntimeError
+					}
+					vm.globals.set(constant, vm.pop(), constant.object.hash)
+					continue
+				}
+				entry := vm.globals.lookup(constant, constant.object.hash)
+				if entry == nil {
+					return vm.runtimeError(fmt.Sprintf("Undefined variable '%s'.", constant.object.text))
+				}
+				if instruction == OpSetGlobal {
+					if vm.StackTop == 0 {
+						return InterpretRuntimeError
+					}
+					entry.value = vm.Stack[vm.StackTop-1]
+					continue
+				}
+				constant = entry.value
+			}
+			if vm.StackTop == StackMax {
+				return InterpretRuntimeError
+			}
 			if !constantsInterned && constant.kind == stringKind {
 				constant = vm.strings.intern(constant.object.text, false)
 			}
@@ -118,7 +148,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				vm.push(BoolValue(operand.isFalsey()))
 			} else {
 				if operand.kind != numberKind {
-					return vm.typeError("Operand must be a number.")
+					return vm.runtimeError("Operand must be a number.")
 				}
 				vm.push(NumberValue(-operand.number))
 			}
@@ -146,9 +176,9 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			}
 			if left.kind != numberKind || right.kind != numberKind {
 				if instruction == OpAdd {
-					return vm.typeError("Operands must be two numbers or two strings.")
+					return vm.runtimeError("Operands must be two numbers or two strings.")
 				}
-				return vm.typeError("Operands must be numbers.")
+				return vm.runtimeError("Operands must be numbers.")
 			}
 			a, b := left.number, right.number
 			switch instruction {
@@ -169,12 +199,19 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			case OpGreaterEqual:
 				vm.push(BoolValue(a >= b))
 			}
-		case OpReturn:
+		case OpPop, OpPrint, OpReturn:
 			if vm.StackTop < 1 {
 				return InterpretRuntimeError
 			}
-			PrintValue(vm.pop())
-			fmt.Println()
+			value := vm.pop()
+			if instruction != OpPop {
+				PrintValue(value)
+				fmt.Println()
+			}
+			if instruction == OpReturn {
+				return InterpretOK
+			}
+		case OpHalt:
 			return InterpretOK
 		default:
 			return InterpretRuntimeError
@@ -183,7 +220,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 	return InterpretRuntimeError
 }
 
-func (vm *VM) typeError(message string) InterpretResult {
+func (vm *VM) runtimeError(message string) InterpretResult {
 	line, _ := vm.Chunk.GetLine(vm.IP - 1)
 	fmt.Fprintf(os.Stderr, "[line %d] Runtime error: %s\n", line, message)
 	return InterpretRuntimeError

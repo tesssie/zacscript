@@ -10,12 +10,13 @@ type precedence int
 
 const (
 	precNone        precedence = 0
-	precConditional precedence = 1
-	precEquality    precedence = 2
-	precComparison  precedence = 3
-	precTerm        precedence = 4
-	precFactor      precedence = 5
-	precUnary       precedence = 6
+	precAssignment  precedence = 1
+	precConditional precedence = 2
+	precEquality    precedence = 3
+	precComparison  precedence = 4
+	precTerm        precedence = 5
+	precFactor      precedence = 6
+	precUnary       precedence = 7
 )
 
 type parser struct {
@@ -24,7 +25,9 @@ type parser struct {
 	previous         Token
 	chunk            *Chunk
 	strings          *Table
+	globalNames      map[string]int // Constant indices for this compilation.
 	hadError         bool
+	panicMode        bool
 	firstConditional Token
 }
 
@@ -68,8 +71,24 @@ func ruleFor(kind TokenType) parseRule {
 func compile(source string, chunk *Chunk, strings *Table) bool {
 	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings}
 	p.advance()
-	p.parsePrecedence(precConditional)
-	p.consume(TokenEOF, "Expect end of expression.")
+	// Preserve the original single-expression mode when there is no semicolon.
+	if p.current.Type != TokenPrint && p.current.Type != TokenVar {
+		p.parsePrecedence(precAssignment)
+		if !p.panicMode && p.current.Type == TokenEOF {
+			p.advance()
+			return p.finish(OpReturn)
+		}
+		p.consume(TokenSemicolon, "Expect end of expression.")
+		p.chunk.Write(OpPop, p.previous.Line)
+		p.synchronize()
+	}
+	for p.current.Type != TokenEOF {
+		p.declaration()
+	}
+	return p.finish(OpHalt)
+}
+
+func (p *parser) finish(opcode byte) bool {
 	if p.hadError {
 		return false
 	}
@@ -77,7 +96,70 @@ func compile(source string, chunk *Chunk, strings *Table) bool {
 		p.errorAt(p.firstConditional, "Conditional expressions cannot be executed yet.")
 		return false
 	}
-	chunk.Write(OpReturn, p.previous.Line)
+	p.chunk.Write(opcode, p.previous.Line)
+	return true
+}
+
+func (p *parser) declaration() {
+	if p.match(TokenVar) {
+		p.varDeclaration()
+	} else {
+		p.statement()
+	}
+	p.synchronize()
+}
+
+func (p *parser) varDeclaration() {
+	p.consume(TokenIdentifier, "Expect variable name.")
+	if p.panicMode {
+		return
+	}
+	name := p.previous
+	if p.match(TokenEqual) {
+		p.parsePrecedence(precAssignment)
+	} else {
+		p.chunk.Write(OpNil, name.Line)
+	}
+	p.consume(TokenSemicolon, "Expect ';' after variable declaration.")
+	if !p.panicMode {
+		p.emitGlobal(OpDefineGlobal, name)
+	}
+}
+
+func (p *parser) synchronize() {
+	if !p.panicMode {
+		return
+	}
+	defer func() { p.panicMode = false }()
+	for p.current.Type != TokenEOF {
+		if p.previous.Type == TokenSemicolon && p.current.Type != TokenError {
+			return
+		}
+		switch p.current.Type {
+		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenWhile, TokenPrint, TokenReturn:
+			return
+		}
+		p.advance()
+	}
+}
+
+func (p *parser) statement() {
+	if p.match(TokenPrint) {
+		p.parsePrecedence(precAssignment)
+		p.consume(TokenSemicolon, "Expect ';' after value.")
+		p.chunk.Write(OpPrint, p.previous.Line)
+		return
+	}
+	p.parsePrecedence(precAssignment)
+	p.consume(TokenSemicolon, "Expect ';' after expression.")
+	p.chunk.Write(OpPop, p.previous.Line)
+}
+
+func (p *parser) match(kind TokenType) bool {
+	if p.current.Type != kind {
+		return false
+	}
+	p.advance()
 	return true
 }
 
@@ -90,17 +172,20 @@ func (p *parser) advance() {
 }
 
 func (p *parser) consume(kind TokenType, message string) {
-	if p.current.Type == kind {
-		p.advance()
+	if p.panicMode {
+		return
+	}
+	if p.match(kind) {
 		return
 	}
 	p.errorAt(p.current, message)
 }
 
 func (p *parser) errorAt(token Token, message string) {
-	if p.hadError {
+	if p.panicMode {
 		return
 	}
+	p.panicMode = true
 	p.hadError = true
 	location := ""
 	switch token.Type {
@@ -114,25 +199,68 @@ func (p *parser) errorAt(token Token, message string) {
 }
 
 func (p *parser) parsePrecedence(minimum precedence) {
-	if p.hadError {
+	if p.panicMode {
+		return
+	}
+	// Leave the next declaration or print statement for synchronization.
+	if p.current.Type == TokenPrint || p.current.Type == TokenVar {
+		p.errorAt(p.current, "Expect expression.")
 		return
 	}
 	p.advance()
-	prefix := ruleFor(p.previous.Type).prefix
-	if prefix == nil {
-		p.errorAt(p.previous, "Expect expression.")
-		return
+	canAssign := minimum == precAssignment
+	if p.previous.Type == TokenIdentifier {
+		p.variable(canAssign)
+	} else {
+		prefix := ruleFor(p.previous.Type).prefix
+		if prefix == nil {
+			p.errorAt(p.previous, "Expect expression.")
+			return
+		}
+		prefix(p)
 	}
-	prefix(p)
 
-	for !p.hadError {
+	for !p.panicMode {
 		rule := ruleFor(p.current.Type)
 		if rule.precedence < minimum {
-			return
+			break
 		}
 		p.advance()
 		rule.infix(p)
 	}
+	if canAssign && !p.panicMode && p.match(TokenEqual) {
+		p.errorAt(p.previous, "Invalid assignment target.")
+	}
+}
+
+func (p *parser) variable(canAssign bool) {
+	name := p.previous
+	opcode := OpGetGlobal
+	if canAssign && p.match(TokenEqual) {
+		p.parsePrecedence(precAssignment)
+		opcode = OpSetGlobal
+	}
+	if p.panicMode {
+		return
+	}
+	p.emitGlobal(opcode, name)
+}
+
+func (p *parser) emitGlobal(opcode byte, name Token) {
+	index, exists := p.globalNames[name.Lexeme]
+	if !exists {
+		var err error
+		index, err = p.chunk.addBytecodeConstant(p.strings.intern(name.Lexeme, true))
+		if err != nil {
+			p.errorAt(name, err.Error())
+			return
+		}
+		if p.globalNames == nil {
+			p.globalNames = make(map[string]int)
+		}
+		p.globalNames[name.Lexeme] = index
+	}
+	p.chunk.writeLongInstruction(opcode, index, name.Line)
 }
 
 func (p *parser) number() {
@@ -169,14 +297,14 @@ func (p *parser) literal() {
 }
 
 func (p *parser) grouping() {
-	p.parsePrecedence(precConditional)
+	p.parsePrecedence(precAssignment)
 	p.consume(TokenRightParen, "Expect ')' after expression.")
 }
 
 func (p *parser) unary() {
 	operator := p.previous
 	p.parsePrecedence(precUnary)
-	if p.hadError {
+	if p.panicMode {
 		return
 	}
 	switch operator.Type {
@@ -192,7 +320,7 @@ func (p *parser) binary() {
 	// A higher minimum leaves operators of equal precedence for the caller,
 	// so subtraction and division associate to the left.
 	p.parsePrecedence(ruleFor(operator.Type).precedence + 1)
-	if p.hadError {
+	if p.panicMode {
 		return
 	}
 	var opcode byte

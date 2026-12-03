@@ -25,6 +25,12 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return constantInstruction("OP_CONSTANT", chunk, offset, 1)
 	case OpConstantLong:
 		return constantInstruction("OP_CONSTANT_LONG", chunk, offset, 3)
+	case OpGetGlobal:
+		return constantInstruction("OP_GET_GLOBAL", chunk, offset, 3)
+	case OpSetGlobal:
+		return constantInstruction("OP_SET_GLOBAL", chunk, offset, 3)
+	case OpDefineGlobal:
+		return constantInstruction("OP_DEFINE_GLOBAL", chunk, offset, 3)
 	case OpNegate:
 		fmt.Println("OP_NEGATE")
 	case OpAdd:
@@ -57,6 +63,12 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		fmt.Println("OP_GREATER_EQUAL")
 	case OpReturn:
 		fmt.Println("OP_RETURN")
+	case OpPrint:
+		fmt.Println("OP_PRINT")
+	case OpPop:
+		fmt.Println("OP_POP")
+	case OpHalt:
+		fmt.Println("OP_HALT")
 	default:
 		fmt.Printf("Unknown opcode %d\n", instruction)
 	}

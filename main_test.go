@@ -31,6 +31,10 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(empty, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
+	recovery := filepath.Join(dir, "recovery.zac")
+	if err := os.WriteFile(recovery, []byte("print 1 + ;\nprint 2\nprint 3 + ;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	const traceOutput = "" +
 		"stack:\n0000    1 OP_CONSTANT         0 '2'\n" +
 		"stack: [ 2 ]\n0002    2 OP_RETURN\n2\n"
@@ -70,6 +74,12 @@ func TestCLI(t *testing.T) {
 		{"non-additive string arithmetic", nil, "\"hi\" - \"h\"\n", 0, "> > \n", "[line 1] Runtime error: Operands must be numbers.\n"},
 		{"empty script", []string{empty}, "", 65, "", "[line 1] Error at end: Expect expression.\n"},
 		{"lexical errors fail scripts", []string{broken}, "", 65, "", "[line 1] Error: Unexpected character.\n"},
+		{"recover at semicolon and print keyword", []string{recovery}, "", 65, "", "[line 1] Error at ';': Expect expression.\n[line 3] Error at 'print': Expect ';' after value.\n[line 3] Error at ';': Expect expression.\n"},
+		{"globals persist and can be redeclared", nil, "var greeting = \"Yess\";\ngreeting = greeting + \"f\";\nprint greeting;\nvar greeting; print greeting;\n", 0, "> > > Yessf\n> nil\n> \n", ""},
+		{"global assignment produces a value", nil, "var a; var b; print a = b = 5; print b;\n", 0, "> 5\n5\n> \n", ""},
+		{"undefined assignment does not create a global", nil, "missing = 1;\nprint missing;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'missing'.\nIt is what it is.\nRuntime error while executing source.\n[line 1] Runtime error: Undefined variable 'missing'.\n"},
+		{"invalid global assignment target", nil, "var a; a + 1 = 2;\n", 0, "> > \n", "Error at '=': Invalid assignment target."},
+		{"global operand after 255 constants", nil, strings.Repeat("0; ", 256) + "var a = 7; print a;\n", 0, "> 7\n> \n", ""},
 		{"missing closing parenthesis", nil, "(1 + 2\n", 0, "> > \n", "[line 2] Error at end: Expect ')' after expression.\n"},
 		{"nested conditionals parse without executing", nil, "1 + 2 ? 3 ? 4 : 5 : 6 ? 7 : 8\n", 0, "> > \n", "[line 1] Error at '?': Conditional expressions cannot be executed yet.\n"},
 		{"conditional missing colon", nil, "1 ? 2\n", 0, "> > \n", "[line 2] Error at end: Expect ':' after the middle operand.\n"},

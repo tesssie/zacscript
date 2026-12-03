@@ -23,6 +23,12 @@ const OpGreater byte = 14
 const OpLessEqual byte = 15
 const OpGreaterEqual byte = 16
 const OpNotEqual byte = 17
+const OpPrint byte = 18
+const OpPop byte = 19
+const OpHalt byte = 20
+const OpGetGlobal byte = 21
+const OpSetGlobal byte = 22
+const OpDefineGlobal byte = 23
 
 type LineEntry struct {
 	Offset int
@@ -67,19 +73,30 @@ func (c *Chunk) AddConstant(value Value) int {
 // instruction. If the next index exceeds 0xFFFFFF, it returns an error without
 // changing the chunk. Every emitted byte receives the supplied source line.
 func (c *Chunk) WriteConstant(value Value, line int) error {
-	index := len(c.Constants.Values)
-	if index > 0xFFFFFF {
-		return fmt.Errorf("constant index %d exceeds 24-bit limit 0xFFFFFF", index)
+	index, err := c.addBytecodeConstant(value)
+	if err != nil {
+		return err
 	}
-	c.AddConstant(value)
 	if index <= 0xFF {
 		c.Write(OpConstant, line)
 		c.Write(byte(index), line)
 	} else {
-		c.Write(OpConstantLong, line)
-		c.Write(byte(index>>16), line)
-		c.Write(byte(index>>8), line)
-		c.Write(byte(index), line)
+		c.writeLongInstruction(OpConstantLong, index, line)
 	}
 	return nil
+}
+
+func (c *Chunk) addBytecodeConstant(value Value) (int, error) {
+	index := len(c.Constants.Values)
+	if index > 0xFFFFFF {
+		return 0, fmt.Errorf("constant index %d exceeds 24-bit limit 0xFFFFFF", index)
+	}
+	return c.AddConstant(value), nil
+}
+
+func (c *Chunk) writeLongInstruction(opcode byte, index, line int) {
+	c.Write(opcode, line)
+	c.Write(byte(index>>16), line)
+	c.Write(byte(index>>8), line)
+	c.Write(byte(index), line)
 }
