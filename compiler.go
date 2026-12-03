@@ -26,8 +26,7 @@ type parser struct {
 	current          Token
 	previous         Token
 	chunk            *Chunk
-	strings          *Table
-	globals          *globalTable
+	vm               *VM
 	lint             *globalLint
 	locals           []local
 	scopeDepth       int
@@ -90,8 +89,10 @@ func ruleFor(kind TokenType) parseRule {
 	return expressionRules[kind]
 }
 
-func compile(source string, chunk *Chunk, strings *Table, globals *globalTable, lint *globalLint) bool {
-	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings, globals: globals, lint: lint}
+func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
+	vm.compiling = chunk
+	defer func() { vm.compiling = nil }()
+	p := parser{scanner: NewScanner(source), chunk: chunk, vm: vm, lint: lint}
 	p.advance()
 	if p.current.Type == TokenEOF {
 		p.advance()
@@ -646,12 +647,12 @@ func (p *parser) resolveLocal(name Token) int {
 }
 
 func (p *parser) emitGlobal(opcode byte, name Token) {
-	id, ok := p.globals.intern(name.Lexeme)
+	id, ok := p.vm.globals.intern(name.Lexeme)
 	if !ok {
 		p.errorAt(name, "Too many global names.")
 		return
 	}
-	p.chunk.globals = p.globals
+	p.chunk.globals = &p.vm.globals
 	p.chunk.writeLongInstruction(opcode, id, name.Line)
 	if p.lint != nil {
 		if opcode == OpDefineGlobal {
@@ -678,7 +679,7 @@ func (p *parser) stringLiteral() {
 	token := p.previous
 	// Leave out the surrounding quotes. The table copies a new lexeme.
 	text := token.Lexeme[1 : len(token.Lexeme)-1]
-	if err := p.chunk.WriteConstant(p.strings.intern(text, true), token.Line); err != nil {
+	if err := p.chunk.WriteConstant(p.vm.intern(text, true), token.Line); err != nil {
 		p.errorAt(token, err.Error())
 	}
 }

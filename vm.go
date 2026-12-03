@@ -23,6 +23,10 @@ type VM struct {
 	strings        Table
 	globals        globalTable
 	handlers       []errorHandler
+	compiling      *Chunk
+	stringBytes    uint64 // Estimated managed object and payload bytes, not Go heap usage.
+	nextGC         uint64
+	stressGC       bool
 }
 
 type errorHandler struct {
@@ -64,8 +68,12 @@ func (vm *VM) Interpret(source string) InterpretResult {
 }
 
 func (vm *VM) interpretSource(source string, lint *globalLint) InterpretResult {
+	// The previous execution is no longer active, including after an error.
+	vm.Chunk = nil
+	vm.truncateStack(0)
+	vm.handlers = vm.handlers[:0]
 	var chunk Chunk
-	if !compile(source, &chunk, &vm.strings, &vm.globals, lint) {
+	if !compile(source, &chunk, vm, lint) {
 		return InterpretCompileError
 	}
 	if lint != nil {
@@ -141,7 +149,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			vm.IP += operandBytes
 			constant := vm.Chunk.Constants.Values[index]
 			if !constantsInterned && constant.kind == stringKind {
-				constant = vm.strings.intern(constant.object.text, false)
+				constant = vm.intern(constant.object.text, false)
 			}
 			vm.push(constant)
 		case OpGetGlobal, OpSetGlobal, OpDefineGlobal:
@@ -257,13 +265,18 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			if vm.StackTop < 2 {
 				return InterpretRuntimeError
 			}
-			// The right operand was pushed last, so it is popped first.
-			right := vm.pop()
-			left := vm.pop()
+			// Keep both operands rooted while concatenation can collect.
+			right := vm.Stack[vm.StackTop-1]
+			left := vm.Stack[vm.StackTop-2]
 			if instruction == OpAdd && left.kind == stringKind && right.kind == stringKind {
-				vm.push(vm.strings.intern(left.object.text+right.object.text, false))
+				result := vm.intern(left.object.text+right.object.text, false)
+				vm.pop()
+				vm.pop()
+				vm.push(result)
 				continue
 			}
+			vm.pop()
+			vm.pop()
 			if left.kind != numberKind || right.kind != numberKind {
 				errorMessage = "Operands must be numbers."
 				if instruction == OpAdd {

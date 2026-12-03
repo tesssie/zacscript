@@ -78,7 +78,7 @@ func TestGlobalLint(t *testing.T) {
 			}
 			var chunk Chunk
 			lint := globalLint{declarations: make(map[string]struct{})}
-			if !compile(test.source, &chunk, &vm.strings, &vm.globals, &lint) {
+			if !compile(test.source, &chunk, &vm, &lint) {
 				t.Fatal("could not compile script")
 			}
 			var warnings bytes.Buffer

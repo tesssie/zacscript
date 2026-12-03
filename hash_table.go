@@ -7,8 +7,9 @@ import (
 )
 
 type ObjString struct {
-	text string
-	hash uint32
+	text   string
+	hash   uint32
+	marked bool
 }
 
 func hashString(text string) uint32 {
@@ -103,7 +104,12 @@ func findEntry(entries []Entry, key Value, hash uint32) *Entry {
 }
 
 func (t *Table) grow() {
-	entries := make([]Entry, max(8, len(t.entries)*2))
+	t.resize(max(8, len(t.entries)*2))
+}
+
+// resize rehashes live entries and discards tombstones.
+func (t *Table) resize(capacity int) {
+	entries := make([]Entry, capacity)
 	count := 0
 	for _, entry := range t.entries {
 		if entry.state == bucketOccupied {

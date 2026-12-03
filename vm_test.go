@@ -5,6 +5,24 @@ import (
 	"testing"
 )
 
+func TestVMCollectsDiscardedStrings(t *testing.T) {
+	var vm VM
+	if vm.Interpret(`{ var s = ""; for (var i = 0; i < 4000; i = i + 1) s = s + "x"; }`) != InterpretOK {
+		t.Fatal("string-building loop failed")
+	}
+	objects, payload := 0, 0
+	for _, entry := range vm.strings.entries {
+		if entry.state == bucketOccupied {
+			objects++
+			payload += len(entry.key.object.text)
+		}
+	}
+	t.Logf("after 4000 concatenations: %d interned strings, %d payload bytes", objects, payload)
+	if payload >= 1024*1024 {
+		t.Fatal("discarded intermediate strings accumulated beyond the initial collection threshold")
+	}
+}
+
 func TestVMInterpretChunk(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -215,7 +233,7 @@ func TestGlobalBytecodeUsesVMIDs(t *testing.T) {
 		t.Fatal("could not initialize globals")
 	}
 	var chunk Chunk
-	if !compile("score = score;", &chunk, &vm.strings, &vm.globals, nil) {
+	if !compile("score = score;", &chunk, &vm, nil) {
 		t.Fatal("could not compile assignment")
 	}
 	if len(chunk.Constants.Values) != 0 {
