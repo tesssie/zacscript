@@ -12,6 +12,9 @@ func TestVMInterpretChunk(t *testing.T) {
 		want InterpretResult
 	}{
 		{"empty return", []byte{OpReturn}, InterpretRuntimeError},
+		{"end try without a handler", []byte{OpEndTry, OpHalt}, InterpretRuntimeError},
+		{"try with target outside chunk", []byte{OpTry, 0, 1, OpHalt}, InterpretRuntimeError},
+		{"halt with an active handler", []byte{OpTry, 0, 0, OpHalt}, InterpretRuntimeError},
 		{"duplicate without a value", []byte{OpDup, OpHalt}, InterpretRuntimeError},
 		{"truncated jump", []byte{OpJump, 0}, InterpretRuntimeError},
 		{"loop target before chunk", []byte{OpLoop, 0, 4}, InterpretRuntimeError},
@@ -61,7 +64,11 @@ func TestVMInterpretChunkReuse(t *testing.T) {
 	if err := invalid.WriteConstant(NumberValue(99), 19); err != nil {
 		t.Fatal(err)
 	}
+	invalid.Write(OpTry, 19)
+	invalid.Write(0, 19)
+	invalid.Write(1, 19)
 	invalid.Write(255, 19)
+	invalid.Write(OpHalt, 19)
 	var emptyReturn Chunk
 	emptyReturn.Write(OpReturn, 30)
 
@@ -72,7 +79,7 @@ func TestVMInterpretChunkReuse(t *testing.T) {
 	if got := vm.InterpretChunk(&invalid); got != InterpretRuntimeError {
 		t.Fatalf("second interpretation = %v, want runtime error", got)
 	}
-	// A value left by the failed call must not leak into a new interpretation.
+	// A value or handler left by the failed call must not leak into a new interpretation.
 	if got := vm.InterpretChunk(&emptyReturn); got != InterpretRuntimeError {
 		t.Fatalf("return without a new value = %v, want runtime error", got)
 	}

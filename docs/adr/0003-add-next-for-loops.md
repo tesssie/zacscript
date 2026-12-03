@@ -26,7 +26,7 @@ While compiling each loop body, record its backward jump target and the number o
 
 The existing backward jump and stack instructions handle execution and disassembly. The statement takes no value. Ruby's value-bearing `next` supplies a result to an iterator block, which has no direct counterpart in Zacscript's current loop syntax.
 
-If [begin, rescue, and retry](0002-add-begin-rescue-and-retry.md) are implemented, `next` must also remove handlers for protected regions it exits. A `retry` will restart the protected body within the current iteration. A `next` will advance the nearest loop.
+With [begin, rescue, and retry](0002-add-begin-rescue-and-retry.md), `next` also removes handlers for protected regions it exits. A `retry` restarts the protected body within the current iteration. A `next` advances the nearest loop.
 
 ## Verification
 

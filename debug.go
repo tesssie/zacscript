@@ -45,6 +45,10 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return jumpInstruction("OP_JUMP_IF_FALSE", chunk, offset, 1)
 	case OpLoop:
 		return jumpInstruction("OP_LOOP", chunk, offset, -1)
+	case OpTry:
+		return jumpInstruction("OP_TRY", chunk, offset, 1)
+	case OpEndTry:
+		fmt.Println("OP_END_TRY")
 	case OpNegate:
 		fmt.Println("OP_NEGATE")
 	case OpAdd:

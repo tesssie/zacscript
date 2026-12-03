@@ -54,6 +54,9 @@ const TokenSwitch TokenType = 47
 const TokenCase TokenType = 48
 const TokenDefault TokenType = 49
 const TokenNext TokenType = 50
+const TokenBegin TokenType = 51
+const TokenRescue TokenType = 52
+const TokenRetry TokenType = 53
 
 type Token struct {
 	Type   TokenType
@@ -309,6 +312,8 @@ func (s *Scanner) identifierType() TokenType {
 	switch s.Source[s.Start] {
 	case 'a':
 		return s.checkKeyword(1, 2, "nd", TokenAnd)
+	case 'b':
+		return s.checkKeyword(1, 4, "egin", TokenBegin)
 	case 'c':
 		if s.Current-s.Start > 1 && s.Source[s.Start+1] == 'a' {
 			return s.checkKeyword(2, 2, "se", TokenCase)
@@ -341,7 +346,14 @@ func (s *Scanner) identifierType() TokenType {
 	case 'p':
 		return s.checkKeyword(1, 4, "rint", TokenPrint)
 	case 'r':
-		return s.checkKeyword(1, 5, "eturn", TokenReturn)
+		switch s.Source[s.Start:s.Current] {
+		case "rescue":
+			return TokenRescue
+		case "retry":
+			return TokenRetry
+		case "return":
+			return TokenReturn
+		}
 	case 's':
 		if s.Current-s.Start > 1 && s.Source[s.Start+1] == 'w' {
 			return s.checkKeyword(2, 4, "itch", TokenSwitch)

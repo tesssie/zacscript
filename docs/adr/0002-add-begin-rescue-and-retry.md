@@ -1,12 +1,12 @@
 # Add begin, rescue, and retry
 
-**Status** Proposed
+**Status** Implemented
 
 ## Context
 
 Some runtime errors can be recovered by changing state and trying the current operation again. An exception handler can make that choice locally, including when the operation is part of a loop.
 
-## Proposed syntax and behavior
+## Syntax and behavior
 
 ```text
 beginStmt → "begin" block "rescue" block ;

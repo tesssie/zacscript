@@ -22,6 +22,12 @@ type VM struct {
 	TraceExecution bool
 	strings        Table
 	globals        globalTable
+	handlers       []errorHandler
+}
+
+type errorHandler struct {
+	target   int
+	stackTop int
 }
 
 type globalBinding struct {
@@ -80,10 +86,15 @@ func (vm *VM) InterpretChunk(chunk *Chunk) InterpretResult {
 func (vm *VM) interpretChunk(chunk *Chunk, constantsInterned bool) InterpretResult {
 	vm.Chunk = chunk
 	vm.IP = 0
-	clear(vm.Stack)
-	vm.Stack = vm.Stack[:0]
-	vm.StackTop = 0
+	vm.truncateStack(0)
+	vm.handlers = vm.handlers[:0]
 	return vm.run(constantsInterned)
+}
+
+func (vm *VM) truncateStack(top int) {
+	clear(vm.Stack[top:])
+	vm.Stack = vm.Stack[:top]
+	vm.StackTop = top
 }
 
 func (vm *VM) push(value Value) {
@@ -115,6 +126,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 
 		instruction := vm.Chunk.Code[vm.IP]
 		vm.IP++
+		var errorMessage string
 
 		switch instruction {
 		case OpConstant, OpConstantLong:
@@ -140,7 +152,8 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			vm.IP += 3
 			binding := &vm.globals.bindings[id]
 			if instruction != OpDefineGlobal && !binding.defined {
-				return vm.runtimeError(fmt.Sprintf("Undefined variable '%s'.", binding.name))
+				errorMessage = fmt.Sprintf("Undefined variable '%s'.", binding.name)
+				break
 			}
 			if instruction == OpGetGlobal {
 				vm.push(binding.value)
@@ -175,7 +188,12 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				return InterpretRuntimeError
 			}
 			vm.push(vm.Stack[vm.StackTop-1])
-		case OpJump, OpJumpIfFalse, OpLoop:
+		case OpEndTry:
+			if len(vm.handlers) == 0 {
+				return InterpretRuntimeError
+			}
+			vm.handlers = vm.handlers[:len(vm.handlers)-1]
+		case OpJump, OpJumpIfFalse, OpLoop, OpTry:
 			distance, ok := vm.Chunk.readOperand(vm.IP, 2)
 			if !ok {
 				return InterpretRuntimeError
@@ -190,6 +208,10 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			}
 			if distance >= len(vm.Chunk.Code)-vm.IP {
 				return InterpretRuntimeError
+			}
+			if instruction == OpTry {
+				vm.handlers = append(vm.handlers, errorHandler{target: vm.IP + distance, stackTop: vm.StackTop})
+				continue
 			}
 			if instruction == OpJumpIfFalse {
 				if vm.StackTop == 0 {
@@ -215,7 +237,8 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				vm.push(BoolValue(operand.isFalsey()))
 			} else {
 				if operand.kind != numberKind {
-					return vm.runtimeError("Operand must be a number.")
+					errorMessage = "Operand must be a number."
+					break
 				}
 				vm.push(NumberValue(-operand.number))
 			}
@@ -242,10 +265,11 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				continue
 			}
 			if left.kind != numberKind || right.kind != numberKind {
+				errorMessage = "Operands must be numbers."
 				if instruction == OpAdd {
-					return vm.runtimeError("Operands must be two numbers or two strings.")
+					errorMessage = "Operands must be two numbers or two strings."
 				}
-				return vm.runtimeError("Operands must be numbers.")
+				break
 			}
 			a, b := left.number, right.number
 			switch instruction {
@@ -270,6 +294,9 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			if vm.StackTop < 1 {
 				return InterpretRuntimeError
 			}
+			if instruction == OpReturn && len(vm.handlers) != 0 {
+				return InterpretRuntimeError
+			}
 			value := vm.pop()
 			if instruction != OpPop {
 				PrintValue(value)
@@ -279,16 +306,32 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				return InterpretOK
 			}
 		case OpHalt:
+			if len(vm.handlers) != 0 {
+				return InterpretRuntimeError
+			}
 			return InterpretOK
 		default:
+			return InterpretRuntimeError
+		}
+		if errorMessage != "" && !vm.handleRuntimeError(errorMessage) {
 			return InterpretRuntimeError
 		}
 	}
 	return InterpretRuntimeError
 }
 
-func (vm *VM) runtimeError(message string) InterpretResult {
+func (vm *VM) handleRuntimeError(message string) bool {
+	if last := len(vm.handlers) - 1; last >= 0 {
+		handler := vm.handlers[last]
+		if handler.stackTop > vm.StackTop {
+			return false
+		}
+		vm.handlers = vm.handlers[:last]
+		vm.truncateStack(handler.stackTop)
+		vm.IP = handler.target
+		return true
+	}
 	line, _ := vm.Chunk.GetLine(vm.IP - 1)
 	fmt.Fprintf(os.Stderr, "[line %d] Runtime error: %s\n", line, message)
-	return InterpretRuntimeError
+	return false
 }

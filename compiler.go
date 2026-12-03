@@ -31,15 +31,18 @@ type parser struct {
 	lint             *globalLint
 	locals           []local
 	scopeDepth       int
-	loop             *loopContext
+	loop             *jumpTarget
+	rescue           *jumpTarget
+	handlerDepth     int
 	hadError         bool
 	panicMode        bool
 	firstConditional Token
 }
 
-type loopContext struct {
-	nextTarget int
-	localCount int
+type jumpTarget struct {
+	offset       int
+	localCount   int
+	handlerDepth int
 }
 
 type local struct {
@@ -92,7 +95,7 @@ func compile(source string, chunk *Chunk, strings *Table, globals *globalTable, 
 	p.advance()
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext:
+	case TokenPrint, TokenVar, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
@@ -183,7 +186,7 @@ func (p *parser) synchronize() {
 			return
 		}
 		switch p.current.Type {
-		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenPrint, TokenReturn, TokenLeftBrace:
+		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenBegin, TokenRetry, TokenPrint, TokenReturn, TokenLeftBrace:
 			return
 		}
 		p.advance()
@@ -203,6 +206,14 @@ func (p *parser) statement() {
 	case TokenNext:
 		p.advance()
 		p.nextStatement()
+		return
+	case TokenBegin:
+		p.advance()
+		p.beginStatement()
+		return
+	case TokenRetry:
+		p.advance()
+		p.retryStatement()
 		return
 	}
 	if p.match(TokenIf) {
@@ -302,7 +313,7 @@ func (p *parser) forStatement() {
 
 func (p *parser) loopBody(target int, keyword Token) {
 	outer := p.loop
-	p.loop = &loopContext{nextTarget: target, localCount: len(p.locals)}
+	p.loop = &jumpTarget{offset: target, localCount: len(p.locals), handlerDepth: p.handlerDepth}
 	p.statement()
 	p.loop = outer
 	p.emitLoop(target, keyword)
@@ -318,9 +329,55 @@ func (p *parser) nextStatement() {
 		p.errorAt(keyword, "Cannot use 'next' outside a loop.")
 		return
 	}
-	// This path leaves the body scopes. Other paths still use their slots.
-	p.popLocals(p.loop.localCount, keyword.Line)
-	p.emitLoop(p.loop.nextTarget, keyword)
+	p.jumpBackTo(*p.loop, keyword)
+}
+
+func (p *parser) beginStatement() {
+	keyword := p.previous
+	p.consume(TokenLeftBrace, "Expect '{' after 'begin'.")
+	if p.panicMode {
+		return
+	}
+	target := jumpTarget{offset: len(p.chunk.Code), localCount: len(p.locals), handlerDepth: p.handlerDepth}
+	handler := p.emitJump(OpTry, keyword.Line)
+	p.handlerDepth++
+	p.block()
+	p.handlerDepth--
+	p.consume(TokenRescue, "Expect 'rescue' after the begin block.")
+	p.consume(TokenLeftBrace, "Expect '{' after 'rescue'.")
+	if p.panicMode {
+		return
+	}
+	p.chunk.Write(OpEndTry, keyword.Line)
+	end := p.emitJump(OpJump, keyword.Line)
+	p.patchJump(handler, keyword)
+	outer := p.rescue
+	p.rescue = &target
+	p.block()
+	p.rescue = outer
+	p.patchJump(end, keyword)
+}
+
+func (p *parser) retryStatement() {
+	keyword := p.previous
+	p.consume(TokenSemicolon, "Expect ';' after 'retry'.")
+	if p.panicMode {
+		return
+	}
+	if p.rescue == nil {
+		p.errorAt(keyword, "Cannot use 'retry' outside a rescue block.")
+		return
+	}
+	p.jumpBackTo(*p.rescue, keyword)
+}
+
+func (p *parser) jumpBackTo(target jumpTarget, keyword Token) {
+	// Only this path leaves these scopes and handlers.
+	p.popLocals(target.localCount, keyword.Line)
+	for depth := p.handlerDepth; depth > target.handlerDepth; depth-- {
+		p.chunk.Write(OpEndTry, keyword.Line)
+	}
+	p.emitLoop(target.offset, keyword)
 }
 
 func (p *parser) emitLoop(target int, keyword Token) {
@@ -507,7 +564,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	}
 	// Leave statement boundaries for synchronization.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext:
+	case TokenPrint, TokenVar, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 		p.errorAt(p.current, "Expect expression.")
 		return
 	}
