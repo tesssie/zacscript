@@ -13,13 +13,11 @@ const InterpretOK InterpretResult = 0
 const InterpretCompileError InterpretResult = 1
 const InterpretRuntimeError InterpretResult = 2
 
-const StackMax = 256
-
 // VM holds the state needed to execute a chunk of bytecode.
 type VM struct {
 	Chunk          *Chunk
 	IP             int // Byte offset of the next byte to read.
-	Stack          [StackMax]Value
+	Stack          []Value
 	StackTop       int // Index of the next unused stack slot.
 	TraceExecution bool
 	strings        Table
@@ -42,7 +40,7 @@ func (g *globalTable) intern(name string) (int, bool) {
 		return id, true
 	}
 	id := len(g.bindings)
-	if id > 0xFFFFFF {
+	if id > maxLongOperand {
 		return 0, false
 	}
 	if g.ids == nil {
@@ -74,7 +72,7 @@ func (vm *VM) interpretSource(source string, lint *globalLint) InterpretResult {
 // Each call starts with an empty stack. OpHalt ends a script quietly, and
 // OpReturn prints and pops the result of a standalone expression before stopping.
 // Global operands refer to the VM that compiled the chunk. Invalid bytecode,
-// stack underflow/overflow, or a missing terminator produce InterpretRuntimeError.
+// stack underflow, or a missing terminator produce InterpretRuntimeError.
 func (vm *VM) InterpretChunk(chunk *Chunk) InterpretResult {
 	return vm.interpretChunk(chunk, false)
 }
@@ -82,21 +80,23 @@ func (vm *VM) InterpretChunk(chunk *Chunk) InterpretResult {
 func (vm *VM) interpretChunk(chunk *Chunk, constantsInterned bool) InterpretResult {
 	vm.Chunk = chunk
 	vm.IP = 0
-	clear(vm.Stack[:vm.StackTop])
+	clear(vm.Stack)
+	vm.Stack = vm.Stack[:0]
 	vm.StackTop = 0
 	return vm.run(constantsInterned)
 }
 
-// Callers check that there is room before pushing and a value before popping.
 func (vm *VM) push(value Value) {
-	vm.Stack[vm.StackTop] = value
-	vm.StackTop++
+	vm.Stack = append(vm.Stack, value)
+	vm.StackTop = len(vm.Stack)
 }
 
+// Callers check that the stack contains a value before popping.
 func (vm *VM) pop() Value {
 	vm.StackTop--
 	value := vm.Stack[vm.StackTop]
 	vm.Stack[vm.StackTop] = Value{}
+	vm.Stack = vm.Stack[:vm.StackTop]
 	return value
 }
 
@@ -123,7 +123,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				operandBytes = 3
 			}
 			index, ok := vm.Chunk.readOperand(vm.IP, operandBytes)
-			if !ok || index >= len(vm.Chunk.Constants.Values) || vm.StackTop == StackMax {
+			if !ok || index >= len(vm.Chunk.Constants.Values) {
 				return InterpretRuntimeError
 			}
 			vm.IP += operandBytes
@@ -143,9 +143,6 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				return vm.runtimeError(fmt.Sprintf("Undefined variable '%s'.", binding.name))
 			}
 			if instruction == OpGetGlobal {
-				if vm.StackTop == StackMax {
-					return InterpretRuntimeError
-				}
 				vm.push(binding.value)
 			} else {
 				if vm.StackTop == 0 {
@@ -158,24 +155,22 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 					binding.value = vm.Stack[vm.StackTop-1]
 				}
 			}
-		case OpGetLocal, OpSetLocal:
-			slot, ok := vm.Chunk.readOperand(vm.IP, 1)
+		case OpGetLocal, OpSetLocal, OpGetLocalLong, OpSetLocalLong:
+			operandBytes := 1
+			if instruction == OpGetLocalLong || instruction == OpSetLocalLong {
+				operandBytes = 3
+			}
+			slot, ok := vm.Chunk.readOperand(vm.IP, operandBytes)
 			if !ok || slot >= vm.StackTop {
 				return InterpretRuntimeError
 			}
-			vm.IP++
-			if instruction == OpGetLocal {
-				if vm.StackTop == StackMax {
-					return InterpretRuntimeError
-				}
+			vm.IP += operandBytes
+			if instruction == OpGetLocal || instruction == OpGetLocalLong {
 				vm.push(vm.Stack[slot])
 			} else {
 				vm.Stack[slot] = vm.Stack[vm.StackTop-1]
 			}
 		case OpNil, OpTrue, OpFalse:
-			if vm.StackTop == StackMax {
-				return InterpretRuntimeError
-			}
 			if instruction == OpNil {
 				vm.push(Value{})
 			} else {

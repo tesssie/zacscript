@@ -2,6 +2,22 @@ package main
 
 import "fmt"
 
+func ExampleDisassembleChunk_localSlots() {
+	var chunk Chunk
+	chunk.Write(OpGetLocal, 1)
+	chunk.Write(255, 1)
+	chunk.writeLongInstruction(OpSetLocalLong, 256, 1)
+	chunk.writeLongInstruction(OpGetLocalLong, 256, 2)
+	chunk.Write(OpHalt, 2)
+	DisassembleChunk(&chunk, "local slots")
+	// Output:
+	// == local slots ==
+	// 0000    1 OP_GET_LOCAL      255
+	// 0002    | OP_SET_LOCAL_LONG  256
+	// 0006    2 OP_GET_LOCAL_LONG  256
+	// 0010    | OP_HALT
+}
+
 func ExampleDisassembleChunk() {
 	var chunk Chunk
 	chunk.AddConstant(NumberValue(9.75))

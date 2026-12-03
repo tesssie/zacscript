@@ -150,7 +150,7 @@ func (p *parser) declareLocal(name Token) bool {
 			return false
 		}
 	}
-	if len(p.locals) == StackMax {
+	if len(p.locals) > maxLongOperand {
 		p.errorAt(name, "Too many local variables in scope.")
 		return false
 	}
@@ -293,6 +293,9 @@ func (p *parser) variable(canAssign bool) {
 	get, set := OpGetGlobal, OpSetGlobal
 	if slot >= 0 {
 		get, set = OpGetLocal, OpSetLocal
+		if slot > 0xFF {
+			get, set = OpGetLocalLong, OpSetLocalLong
+		}
 	}
 	opcode := get
 	if canAssign && p.match(TokenEqual) {
@@ -303,6 +306,10 @@ func (p *parser) variable(canAssign bool) {
 		return
 	}
 	if slot >= 0 {
+		if slot > 0xFF {
+			p.chunk.writeLongInstruction(opcode, slot, name.Line)
+			return
+		}
 		p.chunk.Write(opcode, name.Line)
 		p.chunk.Write(byte(slot), name.Line)
 		return

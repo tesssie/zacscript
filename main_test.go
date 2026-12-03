@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,12 @@ func TestCLI(t *testing.T) {
 		"stack: [ 2 ]\n0002    | OP_CONSTANT         1 '3'\n" +
 		"stack: [ 2 ] [ 3 ]\n0004    | OP_NOT_EQUAL\n" +
 		"stack: [ true ]\n0005    2 OP_RETURN\ntrue\n"
+	var manyLocals strings.Builder
+	manyLocals.WriteString("{ ")
+	for i := range 257 {
+		fmt.Fprintf(&manyLocals, "var v%d = %d; ", i, i)
+	}
+	manyLocals.WriteString("print v255 = v256 + 1; print v256 = v255 + 1; print v256; } { var v0 = 42; print v0; }\n")
 	for _, test := range []struct {
 		name       string
 		args       []string
@@ -85,6 +92,7 @@ func TestCLI(t *testing.T) {
 		{"globals persist and can be redeclared", nil, "var greeting = \"Yess\";\ngreeting = greeting + \"f\";\nprint greeting;\nvar greeting; print greeting;\n", 0, "> > > Yessf\n> nil\n> \n", ""},
 		{"global assignment produces a value", nil, "var a; var b; print a = b = 5; print b;\n", 0, "> 5\n5\n> \n", ""},
 		{"local shadowing, assignment, and slot reuse", nil, "var a = 1; { var a = 2; { var b; print b = a = 3; } { var b; print b; } print a; } print a;\n", 0, "> 3\nnil\n3\n1\n> \n", ""},
+		{"local slots across the byte boundary", nil, manyLocals.String(), 0, "> 257\n258\n258\n42\n> \n", ""},
 		{"local self-initialization", nil, "var a = 1; { var a = a; }\n", 0, "> > \n", "Cannot access a local variable in its own initializer."},
 		{"duplicate local", nil, "{ var a; var a; }\n", 0, "> > \n", "Already a variable with this name in this scope."},
 		{"missing closing brace", nil, "{ var a;\n", 0, "> > \n", "Expect '}' after block."},

@@ -12,6 +12,8 @@ func TestVMInterpretChunk(t *testing.T) {
 		want InterpretResult
 	}{
 		{"empty return", []byte{OpReturn}, InterpretRuntimeError},
+		{"truncated long local read", []byte{OpGetLocalLong, 0, 1}, InterpretRuntimeError},
+		{"out-of-range long local write", []byte{OpNil, OpSetLocalLong, 0, 1, 0, OpHalt}, InterpretRuntimeError},
 		{"stop at return", []byte{OpConstant, 0, OpReturn, 255}, InterpretOK},
 		{"unsupported opcode", []byte{255, OpReturn}, InterpretRuntimeError},
 		{"no return", nil, InterpretRuntimeError},
@@ -154,7 +156,7 @@ func ExampleVM_InterpretChunk_trace() {
 	// -4
 }
 
-func ExampleVM_InterpretChunk_stackLimit() {
+func ExampleVM_InterpretChunk_stackGrowth() {
 	var vm VM
 	for _, count := range []int{256, 257} {
 		var chunk Chunk
@@ -173,7 +175,8 @@ func ExampleVM_InterpretChunk_stackLimit() {
 	// 256
 	// Success: true
 	// 257 values:
-	// Success: false
+	// 257
+	// Success: true
 }
 
 func ExampleVM_InterpretChunk_constantLong() {

@@ -31,6 +31,10 @@ const OpSetGlobal byte = 22
 const OpDefineGlobal byte = 23
 const OpGetLocal byte = 24
 const OpSetLocal byte = 25
+const OpGetLocalLong byte = 26
+const OpSetLocalLong byte = 27
+
+const maxLongOperand = 0xFFFFFF
 
 type LineEntry struct {
 	Offset int
@@ -102,7 +106,7 @@ func (c *Chunk) WriteConstant(value Value, line int) error {
 
 func (c *Chunk) addBytecodeConstant(value Value) (int, error) {
 	index := len(c.Constants.Values)
-	if index > 0xFFFFFF {
+	if index > maxLongOperand {
 		return 0, fmt.Errorf("constant index %d exceeds 24-bit limit 0xFFFFFF", index)
 	}
 	return c.AddConstant(value), nil

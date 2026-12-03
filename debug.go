@@ -32,9 +32,13 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 	case OpDefineGlobal:
 		return globalInstruction("OP_DEFINE_GLOBAL", chunk, offset)
 	case OpGetLocal:
-		return localInstruction("OP_GET_LOCAL", chunk, offset)
+		return localInstruction("OP_GET_LOCAL", chunk, offset, 1)
 	case OpSetLocal:
-		return localInstruction("OP_SET_LOCAL", chunk, offset)
+		return localInstruction("OP_SET_LOCAL", chunk, offset, 1)
+	case OpGetLocalLong:
+		return localInstruction("OP_GET_LOCAL_LONG", chunk, offset, 3)
+	case OpSetLocalLong:
+		return localInstruction("OP_SET_LOCAL_LONG", chunk, offset, 3)
 	case OpNegate:
 		fmt.Println("OP_NEGATE")
 	case OpAdd:
@@ -79,14 +83,14 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 	return offset + 1
 }
 
-func localInstruction(name string, chunk *Chunk, offset int) int {
-	slot, ok := chunk.readOperand(offset+1, 1)
+func localInstruction(name string, chunk *Chunk, offset, operandBytes int) int {
+	slot, ok := chunk.readOperand(offset+1, operandBytes)
 	if !ok {
 		fmt.Printf("%-16s <missing operand>\n", name)
 		return len(chunk.Code)
 	}
 	fmt.Printf("%-16s %4d\n", name, slot)
-	return offset + 2
+	return offset + 1 + operandBytes
 }
 
 func constantInstruction(name string, chunk *Chunk, offset int, operandBytes int) int {
