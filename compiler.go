@@ -93,6 +93,10 @@ func ruleFor(kind TokenType) parseRule {
 func compile(source string, chunk *Chunk, strings *Table, globals *globalTable, lint *globalLint) bool {
 	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings, globals: globals, lint: lint}
 	p.advance()
+	if p.current.Type == TokenEOF {
+		p.advance()
+		return p.finish(OpHalt)
+	}
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
 	case TokenPrint, TokenVar, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:

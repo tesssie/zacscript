@@ -32,6 +32,14 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(empty, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
+	whitespace := filepath.Join(dir, "whitespace.zac")
+	if err := os.WriteFile(whitespace, []byte(" \t\r\n\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	comments := filepath.Join(dir, "comments.zac")
+	if err := os.WriteFile(comments, []byte("// first comment\n \t// final comment"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	recovery := filepath.Join(dir, "recovery.zac")
 	if err := os.WriteFile(recovery, []byte("print 1 + ;\nprint 2\nprint 3 + ;\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -63,7 +71,11 @@ func TestCLI(t *testing.T) {
 		stderrPart string
 	}{
 		{"REPL EOF", nil, "", 0, "> \n", ""},
+		{"REPL ignores blank and comment-only lines", nil, "\n \t\r\n// comment\n2\n", 0, "> > > > 2\n> \n", ""},
+		{"REPL final comment without newline", nil, "// comment", 0, "> \n", ""},
+		{"trace empty input preserves EOF line", []string{"-trace"}, "\n", 0, "> stack:\n0000    2 OP_HALT\n> \n", ""},
 		{"REPL continues after errors", nil, "@\n1\n", 0, "> > 1\n> \n", "[line 1] Error: Unexpected character.\n"},
+		{"REPL rejects incomplete expressions", nil, "1 + // missing operand\n2\n", 0, "> > 2\n> \n", "[line 2] Error at end: Expect expression.\n"},
 		{"REPL final unterminated line", nil, "1", 0, "> 1\n\n", ""},
 		{"REPL long line", nil, strings.Repeat(" ", 70*1024) + "1\n", 0, "> 1\n> \n", ""},
 		{"arithmetic script", []string{script}, "", 0, "-7\n", ""},
@@ -86,7 +98,9 @@ func TestCLI(t *testing.T) {
 		{"string equality by text", nil, "(\"h\" + \"i\") == \"hi\"\n\"hi\" != \"Hi\"\n\"1\" == 1\n!\"\"\n", 0, "> true\n> true\n> false\n> false\n> \n", ""},
 		{"mixed string addition", nil, "\"hi\" + 1\n", 0, "> > \n", "[line 1] Runtime error: Operands must be two numbers or two strings.\n"},
 		{"non-additive string arithmetic", nil, "\"hi\" - \"h\"\n", 0, "> > \n", "[line 1] Runtime error: Operands must be numbers.\n"},
-		{"empty script", []string{empty}, "", 65, "", "[line 1] Error at end: Expect expression.\n"},
+		{"empty script", []string{empty}, "", 0, "", ""},
+		{"whitespace-only script", []string{whitespace}, "", 0, "", ""},
+		{"comment-only script", []string{comments}, "", 0, "", ""},
 		{"lexical errors fail scripts", []string{broken}, "", 65, "", "[line 1] Error: Unexpected character.\n"},
 		{"recover at semicolon and print keyword", []string{recovery}, "", 65, "", "[line 1] Error at ';': Expect expression.\n[line 3] Error at 'print': Expect ';' after value.\n[line 3] Error at ';': Expect expression.\n"},
 		{"lint suggests a declared global and still executes", []string{"-lint", typo}, "", 70, "", "[line 2] Warning: Undefined global 'oops'. Did you mean 'ooops'?\n[line 2] Runtime error: Undefined variable 'oops'."},
