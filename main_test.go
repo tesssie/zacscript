@@ -35,6 +35,10 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(recovery, []byte("print 1 + ;\nprint 2\nprint 3 + ;\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	typo := filepath.Join(dir, "typo.zac")
+	if err := os.WriteFile(typo, []byte("var ooops;\nprint oops;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	const traceOutput = "" +
 		"stack:\n0000    1 OP_CONSTANT         0 '2'\n" +
 		"stack: [ 2 ]\n0002    2 OP_RETURN\n2\n"
@@ -75,6 +79,9 @@ func TestCLI(t *testing.T) {
 		{"empty script", []string{empty}, "", 65, "", "[line 1] Error at end: Expect expression.\n"},
 		{"lexical errors fail scripts", []string{broken}, "", 65, "", "[line 1] Error: Unexpected character.\n"},
 		{"recover at semicolon and print keyword", []string{recovery}, "", 65, "", "[line 1] Error at ';': Expect expression.\n[line 3] Error at 'print': Expect ';' after value.\n[line 3] Error at ';': Expect expression.\n"},
+		{"lint suggests a declared global and still executes", []string{"-lint", typo}, "", 70, "", "[line 2] Warning: Undefined global 'oops'. Did you mean 'ooops'?\n[line 2] Runtime error: Undefined variable 'oops'."},
+		{"script lint is opt-in", []string{typo}, "", 70, "", "[line 2] Runtime error: Undefined variable 'oops'."},
+		{"lint skips REPL input", []string{"-lint"}, "var ooops;\nprint oops;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'oops'."},
 		{"globals persist and can be redeclared", nil, "var greeting = \"Yess\";\ngreeting = greeting + \"f\";\nprint greeting;\nvar greeting; print greeting;\n", 0, "> > > Yessf\n> nil\n> \n", ""},
 		{"global assignment produces a value", nil, "var a; var b; print a = b = 5; print b;\n", 0, "> 5\n5\n> \n", ""},
 		{"undefined assignment does not create a global", nil, "missing = 1;\nprint missing;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'missing'.\nIt is what it is.\nRuntime error while executing source.\n[line 1] Runtime error: Undefined variable 'missing'.\n"},
@@ -87,7 +94,7 @@ func TestCLI(t *testing.T) {
 		{"trailing input", nil, "1 2\n", 0, "> > \n", "[line 1] Error at '2': Expect end of expression.\n"},
 		{"missing file", []string{filepath.Join(dir, "missing.zac")}, "", 74, "", "Could not read file"},
 		{"directory is not a script", []string{dir}, "", 74, "", "Could not read file"},
-		{"too many paths", []string{script, script}, "", 64, "", "Usage: zacscript [-trace] [path]\n"},
+		{"too many paths", []string{script, script}, "", 64, "", "Usage: zacscript [-trace] [-lint] [path]\n"},
 		{"unknown flag", []string{"-unknown"}, "", 64, "", "flag provided but not defined"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -109,6 +116,9 @@ func TestCLI(t *testing.T) {
 			}
 			if test.stderrPart == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), test.stderrPart) {
 				t.Errorf("stderr = %q, want %q", &stderr, test.stderrPart)
+			}
+			if got, want := strings.Contains(stderr.String(), "Warning:"), strings.Contains(test.stderrPart, "Warning:"); got != want {
+				t.Errorf("lint warning present = %t, want %t", got, want)
 			}
 			if got, want := strings.Contains(stderr.String(), "It is what it is."), strings.Contains(test.stderrPart, "Runtime error:"); got != want {
 				t.Errorf("runtime-failure phrase present = %t, want %t", got, want)

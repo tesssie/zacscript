@@ -26,6 +26,7 @@ type parser struct {
 	chunk            *Chunk
 	strings          *Table
 	globals          *globalTable
+	lint             *globalLint
 	hadError         bool
 	panicMode        bool
 	firstConditional Token
@@ -68,8 +69,8 @@ func ruleFor(kind TokenType) parseRule {
 	return expressionRules[kind]
 }
 
-func compile(source string, chunk *Chunk, strings *Table, globals *globalTable) bool {
-	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings, globals: globals}
+func compile(source string, chunk *Chunk, strings *Table, globals *globalTable, lint *globalLint) bool {
+	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings, globals: globals, lint: lint}
 	p.advance()
 	// Preserve the original single-expression mode when there is no semicolon.
 	if p.current.Type != TokenPrint && p.current.Type != TokenVar {
@@ -254,6 +255,13 @@ func (p *parser) emitGlobal(opcode byte, name Token) {
 	}
 	p.chunk.globals = p.globals
 	p.chunk.writeLongInstruction(opcode, id, name.Line)
+	if p.lint != nil {
+		if opcode == OpDefineGlobal {
+			p.lint.declarations[name.Lexeme] = struct{}{}
+		} else {
+			p.lint.references = append(p.lint.references, name)
+		}
+	}
 }
 
 func (p *parser) number() {

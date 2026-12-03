@@ -200,7 +200,7 @@ func TestGlobalBytecodeUsesVMIDs(t *testing.T) {
 		t.Fatal("could not initialize globals")
 	}
 	var chunk Chunk
-	if !compile("score = score;", &chunk, &vm.strings, &vm.globals) {
+	if !compile("score = score;", &chunk, &vm.strings, &vm.globals, nil) {
 		t.Fatal("could not compile assignment")
 	}
 	if len(chunk.Constants.Values) != 0 {

@@ -56,9 +56,16 @@ func (g *globalTable) intern(name string) (int, bool) {
 
 // Interpret compiles and executes a script or a standalone expression.
 func (vm *VM) Interpret(source string) InterpretResult {
+	return vm.interpretSource(source, nil)
+}
+
+func (vm *VM) interpretSource(source string, lint *globalLint) InterpretResult {
 	var chunk Chunk
-	if !compile(source, &chunk, &vm.strings, &vm.globals) {
+	if !compile(source, &chunk, &vm.strings, &vm.globals, lint) {
 		return InterpretCompileError
+	}
+	if lint != nil {
+		lint.warn(os.Stderr, &vm.globals)
 	}
 	return vm.interpretChunk(&chunk, true)
 }

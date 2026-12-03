@@ -11,8 +11,9 @@ import (
 func main() {
 	flags := flag.NewFlagSet("zacscript", flag.ContinueOnError)
 	trace := flags.Bool("trace", false, "show the stack and each instruction before execution")
+	lint := flags.Bool("lint", false, "warn about undefined globals in script files")
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: zacscript [-trace] [path]")
+		fmt.Fprintln(os.Stderr, "Usage: zacscript [-trace] [-lint] [path]")
 	}
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		if err == flag.ErrHelp {
@@ -26,7 +27,7 @@ func main() {
 	case 0:
 		repl(&vm)
 	case 1:
-		runFile(&vm, flags.Arg(0))
+		runFile(&vm, flags.Arg(0), *lint)
 	default:
 		flags.Usage()
 		os.Exit(64)
@@ -52,13 +53,17 @@ func repl(vm *VM) {
 	}
 }
 
-func runFile(vm *VM, path string) {
+func runFile(vm *VM, path string, lintEnabled bool) {
 	source, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Could not read file %q: %v\n", path, err)
 		os.Exit(74)
 	}
-	switch vm.Interpret(string(source)) {
+	var lint *globalLint
+	if lintEnabled {
+		lint = &globalLint{declarations: make(map[string]struct{})}
+	}
+	switch vm.interpretSource(string(source), lint) {
 	case InterpretCompileError:
 		os.Exit(65)
 	case InterpretRuntimeError:
