@@ -14,6 +14,7 @@ func TestVMInterpretChunk(t *testing.T) {
 		{"empty return", []byte{OpReturn}, InterpretRuntimeError},
 		{"duplicate without a value", []byte{OpDup, OpHalt}, InterpretRuntimeError},
 		{"truncated jump", []byte{OpJump, 0}, InterpretRuntimeError},
+		{"loop target before chunk", []byte{OpLoop, 0, 4}, InterpretRuntimeError},
 		{"jump beyond chunk", []byte{OpJump, 0, 2, OpHalt}, InterpretRuntimeError},
 		{"conditional jump without a condition", []byte{OpJumpIfFalse, 0, 0, OpHalt}, InterpretRuntimeError},
 		{"truncated long local read", []byte{OpGetLocalLong, 0, 1}, InterpretRuntimeError},

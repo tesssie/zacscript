@@ -36,6 +36,7 @@ const OpSetLocalLong byte = 27
 const OpJump byte = 28
 const OpJumpIfFalse byte = 29
 const OpDup byte = 30
+const OpLoop byte = 31
 
 const maxLongOperand = 0xFFFFFF
 

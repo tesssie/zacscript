@@ -12,11 +12,13 @@ const (
 	precNone        precedence = 0
 	precAssignment  precedence = 1
 	precConditional precedence = 2
-	precEquality    precedence = 3
-	precComparison  precedence = 4
-	precTerm        precedence = 5
-	precFactor      precedence = 6
-	precUnary       precedence = 7
+	precOr          precedence = 3
+	precAnd         precedence = 4
+	precEquality    precedence = 5
+	precComparison  precedence = 6
+	precTerm        precedence = 7
+	precFactor      precedence = 8
+	precUnary       precedence = 9
 )
 
 type parser struct {
@@ -29,9 +31,15 @@ type parser struct {
 	lint             *globalLint
 	locals           []local
 	scopeDepth       int
+	loop             *loopContext
 	hadError         bool
 	panicMode        bool
 	firstConditional Token
+}
+
+type loopContext struct {
+	nextTarget int
+	localCount int
 }
 
 type local struct {
@@ -54,6 +62,8 @@ func init() {
 	expressionRules[TokenTrue] = parseRule{prefix: (*parser).literal}
 	expressionRules[TokenNil] = parseRule{prefix: (*parser).literal}
 	expressionRules[TokenBang] = parseRule{prefix: (*parser).unary}
+	expressionRules[TokenOr] = parseRule{infix: (*parser).logicalOr, precedence: precOr}
+	expressionRules[TokenAnd] = parseRule{infix: (*parser).logicalAnd, precedence: precAnd}
 	expressionRules[TokenEqualEqual] = parseRule{infix: (*parser).binary, precedence: precEquality}
 	expressionRules[TokenBangEqual] = parseRule{infix: (*parser).binary, precedence: precEquality}
 	expressionRules[TokenLess] = parseRule{infix: (*parser).binary, precedence: precComparison}
@@ -82,7 +92,7 @@ func compile(source string, chunk *Chunk, strings *Table, globals *globalTable, 
 	p.advance()
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenLeftBrace, TokenIf, TokenSwitch:
+	case TokenPrint, TokenVar, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext:
 	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
@@ -173,7 +183,7 @@ func (p *parser) synchronize() {
 			return
 		}
 		switch p.current.Type {
-		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenPrint, TokenReturn, TokenLeftBrace:
+		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenPrint, TokenReturn, TokenLeftBrace:
 			return
 		}
 		p.advance()
@@ -181,6 +191,20 @@ func (p *parser) synchronize() {
 }
 
 func (p *parser) statement() {
+	switch p.current.Type {
+	case TokenWhile:
+		p.advance()
+		p.whileStatement()
+		return
+	case TokenFor:
+		p.advance()
+		p.forStatement()
+		return
+	case TokenNext:
+		p.advance()
+		p.nextStatement()
+		return
+	}
 	if p.match(TokenIf) {
 		p.ifStatement()
 		return
@@ -202,6 +226,112 @@ func (p *parser) statement() {
 	p.parsePrecedence(precAssignment)
 	p.consume(TokenSemicolon, "Expect ';' after expression.")
 	p.chunk.Write(OpPop, p.previous.Line)
+}
+
+func (p *parser) whileStatement() {
+	keyword := p.previous
+	start := len(p.chunk.Code)
+	p.consume(TokenLeftParen, "Expect '(' after 'while'.")
+	p.parsePrecedence(precAssignment)
+	p.consume(TokenRightParen, "Expect ')' after condition.")
+	if p.panicMode {
+		return
+	}
+	exit := p.emitJump(OpJumpIfFalse, keyword.Line)
+	p.chunk.Write(OpPop, keyword.Line)
+	p.loopBody(start, keyword)
+	p.patchJump(exit, keyword)
+	p.chunk.Write(OpPop, keyword.Line)
+}
+
+func (p *parser) forStatement() {
+	keyword := p.previous
+	firstLocal := len(p.locals)
+	p.scopeDepth++
+	defer p.endScope(firstLocal)
+
+	p.consume(TokenLeftParen, "Expect '(' after 'for'.")
+	switch {
+	case p.match(TokenSemicolon):
+	case p.match(TokenVar):
+		p.varDeclaration()
+	default:
+		p.parsePrecedence(precAssignment)
+		p.consume(TokenSemicolon, "Expect ';' after loop initializer.")
+		p.chunk.Write(OpPop, keyword.Line)
+	}
+	if p.panicMode {
+		return
+	}
+
+	start := len(p.chunk.Code)
+	exit := -1
+	if !p.match(TokenSemicolon) {
+		p.parsePrecedence(precAssignment)
+		p.consume(TokenSemicolon, "Expect ';' after loop condition.")
+		if p.panicMode {
+			return
+		}
+		exit = p.emitJump(OpJumpIfFalse, keyword.Line)
+		p.chunk.Write(OpPop, keyword.Line)
+	}
+
+	loopTarget := start
+	if !p.match(TokenRightParen) {
+		// The first iteration skips the increment. Later iterations enter here.
+		body := p.emitJump(OpJump, keyword.Line)
+		loopTarget = len(p.chunk.Code)
+		p.parsePrecedence(precAssignment)
+		p.consume(TokenRightParen, "Expect ')' after for clauses.")
+		if p.panicMode {
+			return
+		}
+		p.chunk.Write(OpPop, keyword.Line)
+		p.emitLoop(start, keyword)
+		p.patchJump(body, keyword)
+	}
+	if p.panicMode {
+		return
+	}
+	p.loopBody(loopTarget, keyword)
+	if exit >= 0 {
+		p.patchJump(exit, keyword)
+		p.chunk.Write(OpPop, keyword.Line)
+	}
+}
+
+func (p *parser) loopBody(target int, keyword Token) {
+	outer := p.loop
+	p.loop = &loopContext{nextTarget: target, localCount: len(p.locals)}
+	p.statement()
+	p.loop = outer
+	p.emitLoop(target, keyword)
+}
+
+func (p *parser) nextStatement() {
+	keyword := p.previous
+	p.consume(TokenSemicolon, "Expect ';' after 'next'.")
+	if p.panicMode {
+		return
+	}
+	if p.loop == nil {
+		p.errorAt(keyword, "Cannot use 'next' outside a loop.")
+		return
+	}
+	// This path leaves the body scopes. Other paths still use their slots.
+	p.popLocals(p.loop.localCount, keyword.Line)
+	p.emitLoop(p.loop.nextTarget, keyword)
+}
+
+func (p *parser) emitLoop(target int, keyword Token) {
+	distance := len(p.chunk.Code) + 3 - target
+	if distance > 0xFFFF {
+		p.errorAt(keyword, "Loop body too large.")
+		return
+	}
+	p.chunk.Write(OpLoop, keyword.Line)
+	p.chunk.Write(byte(distance>>8), keyword.Line)
+	p.chunk.Write(byte(distance), keyword.Line)
 }
 
 func (p *parser) ifStatement() {
@@ -313,11 +443,19 @@ func (p *parser) block() {
 		p.declaration()
 	}
 	p.consume(TokenRightBrace, "Expect '}' after block.")
-	for range p.locals[firstLocal:] {
-		p.chunk.Write(OpPop, p.previous.Line)
-	}
+	p.endScope(firstLocal)
+}
+
+func (p *parser) endScope(firstLocal int) {
+	p.popLocals(firstLocal, p.previous.Line)
 	p.locals = p.locals[:firstLocal]
 	p.scopeDepth--
+}
+
+func (p *parser) popLocals(firstLocal, line int) {
+	for range p.locals[firstLocal:] {
+		p.chunk.Write(OpPop, line)
+	}
 }
 
 func (p *parser) match(kind TokenType) bool {
@@ -368,8 +506,12 @@ func (p *parser) parsePrecedence(minimum precedence) {
 		return
 	}
 	// Leave statement boundaries for synchronization.
-	if p.current.Type == TokenPrint || p.current.Type == TokenVar || p.current.Type == TokenIf || p.current.Type == TokenSwitch ||
-		p.current.Type == TokenLeftBrace || (p.scopeDepth > 0 && p.current.Type == TokenRightBrace) {
+	switch p.current.Type {
+	case TokenPrint, TokenVar, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext:
+		p.errorAt(p.current, "Expect expression.")
+		return
+	}
+	if p.current.Type == TokenLeftBrace || (p.scopeDepth > 0 && p.current.Type == TokenRightBrace) {
 		p.errorAt(p.current, "Expect expression.")
 		return
 	}
@@ -543,6 +685,24 @@ func (p *parser) binary() {
 		opcode = OpGreaterEqual
 	}
 	p.chunk.Write(opcode, operator.Line)
+}
+
+func (p *parser) logicalAnd() {
+	operator := p.previous
+	end := p.emitJump(OpJumpIfFalse, operator.Line)
+	p.chunk.Write(OpPop, operator.Line)
+	p.parsePrecedence(precAnd + 1)
+	p.patchJump(end, operator)
+}
+
+func (p *parser) logicalOr() {
+	operator := p.previous
+	right := p.emitJump(OpJumpIfFalse, operator.Line)
+	end := p.emitJump(OpJump, operator.Line)
+	p.patchJump(right, operator)
+	p.chunk.Write(OpPop, operator.Line)
+	p.parsePrecedence(precOr + 1)
+	p.patchJump(end, operator)
 }
 
 func (p *parser) conditional() {

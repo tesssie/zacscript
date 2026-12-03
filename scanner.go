@@ -53,6 +53,7 @@ const TokenColon TokenType = 46
 const TokenSwitch TokenType = 47
 const TokenCase TokenType = 48
 const TokenDefault TokenType = 49
+const TokenNext TokenType = 50
 
 type Token struct {
 	Type   TokenType
@@ -331,6 +332,9 @@ func (s *Scanner) identifierType() TokenType {
 	case 'i':
 		return s.checkKeyword(1, 1, "f", TokenIf)
 	case 'n':
+		if s.Current-s.Start > 1 && s.Source[s.Start+1] == 'e' {
+			return s.checkKeyword(2, 2, "xt", TokenNext)
+		}
 		return s.checkKeyword(1, 2, "il", TokenNil)
 	case 'o':
 		return s.checkKeyword(1, 1, "r", TokenOr)

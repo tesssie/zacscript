@@ -175,12 +175,19 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				return InterpretRuntimeError
 			}
 			vm.push(vm.Stack[vm.StackTop-1])
-		case OpJump, OpJumpIfFalse:
+		case OpJump, OpJumpIfFalse, OpLoop:
 			distance, ok := vm.Chunk.readOperand(vm.IP, 2)
 			if !ok {
 				return InterpretRuntimeError
 			}
 			vm.IP += 2
+			if instruction == OpLoop {
+				if distance < 3 || distance > vm.IP {
+					return InterpretRuntimeError
+				}
+				vm.IP -= distance
+				continue
+			}
 			if distance >= len(vm.Chunk.Code)-vm.IP {
 				return InterpretRuntimeError
 			}
