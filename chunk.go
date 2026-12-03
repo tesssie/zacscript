@@ -29,6 +29,8 @@ const OpHalt byte = 20
 const OpGetGlobal byte = 21
 const OpSetGlobal byte = 22
 const OpDefineGlobal byte = 23
+const OpGetLocal byte = 24
+const OpSetLocal byte = 25
 
 type LineEntry struct {
 	Offset int

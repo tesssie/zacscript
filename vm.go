@@ -158,6 +158,20 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 					binding.value = vm.Stack[vm.StackTop-1]
 				}
 			}
+		case OpGetLocal, OpSetLocal:
+			slot, ok := vm.Chunk.readOperand(vm.IP, 1)
+			if !ok || slot >= vm.StackTop {
+				return InterpretRuntimeError
+			}
+			vm.IP++
+			if instruction == OpGetLocal {
+				if vm.StackTop == StackMax {
+					return InterpretRuntimeError
+				}
+				vm.push(vm.Stack[slot])
+			} else {
+				vm.Stack[slot] = vm.Stack[vm.StackTop-1]
+			}
 		case OpNil, OpTrue, OpFalse:
 			if vm.StackTop == StackMax {
 				return InterpretRuntimeError

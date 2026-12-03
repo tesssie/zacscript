@@ -27,9 +27,17 @@ type parser struct {
 	strings          *Table
 	globals          *globalTable
 	lint             *globalLint
+	locals           []local
+	scopeDepth       int
 	hadError         bool
 	panicMode        bool
 	firstConditional Token
+}
+
+type local struct {
+	name        string
+	depth       int
+	initialized bool
 }
 
 type parseRule struct {
@@ -73,7 +81,7 @@ func compile(source string, chunk *Chunk, strings *Table, globals *globalTable, 
 	p := parser{scanner: NewScanner(source), chunk: chunk, strings: strings, globals: globals, lint: lint}
 	p.advance()
 	// Preserve the original single-expression mode when there is no semicolon.
-	if p.current.Type != TokenPrint && p.current.Type != TokenVar {
+	if p.current.Type != TokenPrint && p.current.Type != TokenVar && p.current.Type != TokenLeftBrace {
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
 			p.advance()
@@ -116,6 +124,9 @@ func (p *parser) varDeclaration() {
 		return
 	}
 	name := p.previous
+	if p.scopeDepth > 0 && !p.declareLocal(name) {
+		return
+	}
 	if p.match(TokenEqual) {
 		p.parsePrecedence(precAssignment)
 	} else {
@@ -123,8 +134,28 @@ func (p *parser) varDeclaration() {
 	}
 	p.consume(TokenSemicolon, "Expect ';' after variable declaration.")
 	if !p.panicMode {
-		p.emitGlobal(OpDefineGlobal, name)
+		if p.scopeDepth == 0 {
+			p.emitGlobal(OpDefineGlobal, name)
+		} else {
+			// The initializer's result already occupies the local's stack slot.
+			p.locals[len(p.locals)-1].initialized = true
+		}
 	}
+}
+
+func (p *parser) declareLocal(name Token) bool {
+	for i := len(p.locals) - 1; i >= 0 && p.locals[i].depth == p.scopeDepth; i-- {
+		if p.locals[i].name == name.Lexeme {
+			p.errorAt(name, "Already a variable with this name in this scope.")
+			return false
+		}
+	}
+	if len(p.locals) == StackMax {
+		p.errorAt(name, "Too many local variables in scope.")
+		return false
+	}
+	p.locals = append(p.locals, local{name: name.Lexeme, depth: p.scopeDepth})
+	return true
 }
 
 func (p *parser) synchronize() {
@@ -133,11 +164,14 @@ func (p *parser) synchronize() {
 	}
 	defer func() { p.panicMode = false }()
 	for p.current.Type != TokenEOF {
+		if p.scopeDepth > 0 && p.current.Type == TokenRightBrace {
+			return
+		}
 		if p.previous.Type == TokenSemicolon && p.current.Type != TokenError {
 			return
 		}
 		switch p.current.Type {
-		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenWhile, TokenPrint, TokenReturn:
+		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenWhile, TokenPrint, TokenReturn, TokenLeftBrace:
 			return
 		}
 		p.advance()
@@ -145,6 +179,10 @@ func (p *parser) synchronize() {
 }
 
 func (p *parser) statement() {
+	if p.match(TokenLeftBrace) {
+		p.block()
+		return
+	}
 	if p.match(TokenPrint) {
 		p.parsePrecedence(precAssignment)
 		p.consume(TokenSemicolon, "Expect ';' after value.")
@@ -154,6 +192,20 @@ func (p *parser) statement() {
 	p.parsePrecedence(precAssignment)
 	p.consume(TokenSemicolon, "Expect ';' after expression.")
 	p.chunk.Write(OpPop, p.previous.Line)
+}
+
+func (p *parser) block() {
+	p.scopeDepth++
+	firstLocal := len(p.locals)
+	for p.current.Type != TokenRightBrace && p.current.Type != TokenEOF {
+		p.declaration()
+	}
+	p.consume(TokenRightBrace, "Expect '}' after block.")
+	for range p.locals[firstLocal:] {
+		p.chunk.Write(OpPop, p.previous.Line)
+	}
+	p.locals = p.locals[:firstLocal]
+	p.scopeDepth--
 }
 
 func (p *parser) match(kind TokenType) bool {
@@ -203,8 +255,9 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	if p.panicMode {
 		return
 	}
-	// Leave the next declaration or print statement for synchronization.
-	if p.current.Type == TokenPrint || p.current.Type == TokenVar {
+	// Leave statement boundaries for synchronization.
+	if p.current.Type == TokenPrint || p.current.Type == TokenVar ||
+		p.current.Type == TokenLeftBrace || (p.scopeDepth > 0 && p.current.Type == TokenRightBrace) {
 		p.errorAt(p.current, "Expect expression.")
 		return
 	}
@@ -236,15 +289,38 @@ func (p *parser) parsePrecedence(minimum precedence) {
 
 func (p *parser) variable(canAssign bool) {
 	name := p.previous
-	opcode := OpGetGlobal
+	slot := p.resolveLocal(name)
+	get, set := OpGetGlobal, OpSetGlobal
+	if slot >= 0 {
+		get, set = OpGetLocal, OpSetLocal
+	}
+	opcode := get
 	if canAssign && p.match(TokenEqual) {
 		p.parsePrecedence(precAssignment)
-		opcode = OpSetGlobal
+		opcode = set
 	}
 	if p.panicMode {
 		return
 	}
+	if slot >= 0 {
+		p.chunk.Write(opcode, name.Line)
+		p.chunk.Write(byte(slot), name.Line)
+		return
+	}
 	p.emitGlobal(opcode, name)
+}
+
+func (p *parser) resolveLocal(name Token) int {
+	for i := len(p.locals) - 1; i >= 0; i-- {
+		local := p.locals[i]
+		if local.name == name.Lexeme {
+			if !local.initialized {
+				p.errorAt(name, "Cannot access a local variable in its own initializer.")
+			}
+			return i
+		}
+	}
+	return -1
 }
 
 func (p *parser) emitGlobal(opcode byte, name Token) {

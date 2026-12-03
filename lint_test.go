@@ -65,6 +65,11 @@ func TestGlobalLint(t *testing.T) {
 			"missing = 1;\n",
 			"[line 1] Warning: Undefined global 'missing'.\n",
 		},
+		{
+			"local bindings apply only within their block",
+			"{ var local; local = 1; print local; }\nprint local;\n",
+			"[line 2] Warning: Undefined global 'local'.\n",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var vm VM
