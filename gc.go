@@ -10,6 +10,9 @@ const initialGCThreshold = 1024 * 1024
 // intern is the only VM-owned string allocation point. Table growth and
 // constant-array growth use Go's allocator and cannot invoke this collector.
 func (vm *VM) intern(text string, borrowed bool) Value {
+	if vm.concurrent != nil {
+		return vm.internConcurrent(text, borrowed)
+	}
 	key := ObjString{text: text, hash: hashString(text)}
 	if entry := vm.strings.lookup(internedStringValue(&key), key.hash); entry != nil {
 		return entry.key
@@ -37,22 +40,33 @@ func (vm *VM) markValue(value Value) {
 	}
 }
 
-func (vm *VM) collectGarbage() {
+// visitRoots runs only on the VM thread, including while compiling.
+func (vm *VM) visitRoots(visit func(Value)) {
 	for _, value := range vm.Stack {
-		vm.markValue(value)
+		visit(value)
 	}
 	for _, binding := range vm.globals.bindings {
 		if binding.defined {
-			vm.markValue(binding.value)
+			visit(binding.value)
 		}
 	}
 	for _, chunk := range []*Chunk{vm.Chunk, vm.compiling} {
 		if chunk != nil {
 			for _, value := range chunk.Constants.Values {
-				vm.markValue(value)
+				visit(value)
 			}
 		}
 	}
+}
+
+func (vm *VM) collectGarbage() {
+	if vm.concurrent != nil {
+		vm.waitForGC()
+		vm.startConcurrentGC()
+		vm.waitForGC()
+		return
+	}
+	vm.visitRoots(vm.markValue)
 
 	// The intern table is an allocation inventory, not a root. Remove dead
 	// references before letting Go reclaim their physical storage.
@@ -82,8 +96,12 @@ func (vm *VM) collectGarbage() {
 		}
 		vm.strings.resize(capacity)
 	}
-	vm.nextGC = math.MaxUint64
-	if vm.stringBytes <= math.MaxUint64/2 {
-		vm.nextGC = max(initialGCThreshold, vm.stringBytes*2)
+	vm.nextGC = nextGCThreshold(vm.stringBytes)
+}
+
+func nextGCThreshold(liveBytes uint64) uint64 {
+	if liveBytes > math.MaxUint64/2 {
+		return math.MaxUint64
 	}
+	return max(initialGCThreshold, liveBytes*2)
 }

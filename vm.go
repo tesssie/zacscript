@@ -27,6 +27,9 @@ type VM struct {
 	stringBytes    uint64 // Estimated managed object and payload bytes, not Go heap usage.
 	nextGC         uint64
 	stressGC       bool
+	// Internal opt-in experiment. Set before the VM's first allocation;
+	// nil retains the synchronous collector and its allocation layout.
+	concurrent *concurrentCollector
 }
 
 type errorHandler struct {
