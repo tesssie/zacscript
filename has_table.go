@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"errors"
+	"math"
+	"strings"
+)
 
 type ObjString struct {
 	text string
@@ -16,36 +20,83 @@ func hashString(text string) uint32 {
 	return hash
 }
 
+type bucketState uint8
+
+const (
+	bucketEmpty bucketState = iota
+	bucketOccupied
+	bucketDeleted
+)
+
 type Entry struct {
-	key       *ObjString
-	value     Value
-	tombstone bool
+	key   Value
+	value Value
+	hash  uint32
+	state bucketState
 }
 
-// Table's zero value is ready to use. Keys must be non-nil.
+// Table's zero value is ready to use.
 type Table struct {
 	count   int // Live entries plus tombstones.
 	entries []Entry
 }
 
+var errNaNKey = errors.New("NaN cannot be used as a table key")
+
+func hashKey(key Value) uint32 {
+	switch key.kind {
+	case stringKind:
+		return key.object.hash
+	case numberKind:
+		if key.number == 0 {
+			return 0 // Positive and negative zero are equal.
+		}
+		hash := uint32(2166136261)
+		word := math.Float64bits(key.number)
+		for range 8 {
+			hash ^= uint32(byte(word))
+			word >>= 8
+			hash *= 16777619
+		}
+		// Fold upper bits down for tables that index with the low hash bits.
+		return hash ^ (hash >> 16)
+	case boolKind:
+		if key.boolean {
+			return 2
+		}
+		return 1
+	default:
+		return 3 // nil
+	}
+}
+
+func keysEqual(left, right Value) bool {
+	if left.kind == stringKind && right.kind == stringKind {
+		return left.object.text == right.object.text
+	}
+	return left == right
+}
+
 // findEntry returns a match or the first reusable slot in its probe sequence.
-func findEntry(entries []Entry, key ObjString) *Entry {
-	index := int(uint64(key.hash) % uint64(len(entries)))
+func findEntry(entries []Entry, key Value, hash uint32) *Entry {
+	index := int(uint64(hash) % uint64(len(entries)))
 	var tombstone *Entry
 	for {
 		entry := &entries[index]
-		if entry.key == nil {
-			if !entry.tombstone {
-				if tombstone != nil {
-					return tombstone
-				}
-				return entry
+		switch entry.state {
+		case bucketEmpty:
+			if tombstone != nil {
+				return tombstone
 			}
+			return entry
+		case bucketDeleted:
 			if tombstone == nil {
 				tombstone = entry
 			}
-		} else if entry.key.hash == key.hash && entry.key.text == key.text {
-			return entry
+		case bucketOccupied:
+			if entry.hash == hash && keysEqual(entry.key, key) {
+				return entry
+			}
 		}
 		index = (index + 1) % len(entries)
 	}
@@ -55,8 +106,8 @@ func (t *Table) grow() {
 	entries := make([]Entry, max(8, len(t.entries)*2))
 	count := 0
 	for _, entry := range t.entries {
-		if entry.key != nil {
-			*findEntry(entries, *entry.key) = entry
+		if entry.state == bucketOccupied {
+			*findEntry(entries, entry.key, entry.hash) = entry
 			count++
 		}
 	}
@@ -65,34 +116,42 @@ func (t *Table) grow() {
 }
 
 // Set stores a value and reports whether the key was newly inserted.
-func (t *Table) Set(key *ObjString, value Value) bool {
+// NaN is rejected because it cannot compare equal to itself.
+func (t *Table) Set(key, value Value) (bool, error) {
+	if key.kind == numberKind && math.IsNaN(key.number) {
+		return false, errNaNKey
+	}
+	return t.set(key, value, hashKey(key)), nil
+}
+
+func (t *Table) set(key, value Value, hash uint32) bool {
 	// Keep at least a quarter of the buckets truly empty so probes terminate.
 	if t.count+1 > len(t.entries)-len(t.entries)/4 {
 		t.grow()
 	}
-	entry := findEntry(t.entries, *key)
-	isNew := entry.key == nil
-	if isNew && !entry.tombstone {
+	entry := findEntry(t.entries, key, hash)
+	isNew := entry.state != bucketOccupied
+	if entry.state == bucketEmpty {
 		t.count++
 	}
-	*entry = Entry{key: key, value: value}
+	*entry = Entry{key: key, value: value, hash: hash, state: bucketOccupied}
 	return isNew
 }
 
-func (t *Table) Get(key *ObjString) (Value, bool) {
-	entry := t.lookup(*key)
+func (t *Table) Get(key Value) (Value, bool) {
+	entry := t.lookup(key, hashKey(key))
 	if entry == nil {
 		return Value{}, false
 	}
 	return entry.value, true
 }
 
-func (t *Table) Delete(key *ObjString) bool {
-	entry := t.lookup(*key)
+func (t *Table) Delete(key Value) bool {
+	entry := t.lookup(key, hashKey(key))
 	if entry == nil {
 		return false
 	}
-	*entry = Entry{tombstone: true}
+	*entry = Entry{state: bucketDeleted}
 	return true
 }
 
@@ -102,18 +161,18 @@ func (t *Table) AddAll(source *Table) {
 		return
 	}
 	for _, entry := range source.entries {
-		if entry.key != nil {
-			t.Set(entry.key, entry.value)
+		if entry.state == bucketOccupied {
+			t.set(entry.key, entry.value, entry.hash)
 		}
 	}
 }
 
-func (t *Table) lookup(key ObjString) *Entry {
+func (t *Table) lookup(key Value, hash uint32) *Entry {
 	if t.count == 0 {
 		return nil
 	}
-	entry := findEntry(t.entries, key)
-	if entry.key == nil {
+	entry := findEntry(t.entries, key, hash)
+	if entry.state != bucketOccupied {
 		return nil
 	}
 	return entry
@@ -122,13 +181,14 @@ func (t *Table) lookup(key ObjString) *Entry {
 // intern returns this table's canonical object for text. A borrowed string
 // (such as a scanner lexeme) is cloned only when first added to the table.
 func (t *Table) intern(text string, borrowed bool) Value {
-	key := ObjString{text: text, hash: hashString(text)}
-	if entry := t.lookup(key); entry != nil {
-		return internedStringValue(entry.key)
+	object := ObjString{text: text, hash: hashString(text)}
+	key := internedStringValue(&object)
+	if entry := t.lookup(key, object.hash); entry != nil {
+		return entry.key
 	}
 	if borrowed {
-		key.text = strings.Clone(text)
+		object.text = strings.Clone(text)
 	}
-	t.Set(&key, Value{})
-	return internedStringValue(&key)
+	t.set(key, Value{}, object.hash)
+	return key
 }
