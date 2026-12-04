@@ -2,9 +2,77 @@ package main
 
 import (
 	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
 )
+
+func TestVMHashMapMatchesGoMap(t *testing.T) {
+	var vm VM
+	if vm.Interpret(`var m = HashMap();`) != InterpretOK {
+		t.Fatal("could not create HashMap")
+	}
+	keys := []struct {
+		source string
+		goKey  any
+	}{{"nil", nil}, {"true", true}, {"false", false}, {"0", float64(0)}, {"-0", float64(0)}, {`""`, ""}, {`"ab"`, "ab"}, {`("a" + "b")`, "ab"}}
+	for i := range 500 {
+		keys = append(keys, struct {
+			source string
+			goKey  any
+		}{fmt.Sprint(i + 1), float64(i + 1)})
+		keys = append(keys, struct {
+			source string
+			goKey  any
+		}{fmt.Sprintf("%q", fmt.Sprint(i+1)), fmt.Sprint(i + 1)})
+	}
+	reference := make(map[any]Value)
+	rng := rand.New(rand.NewSource(2807))
+	for step := range 5000 {
+		key := keys[rng.Intn(len(keys))]
+		want, exists := reference[key.goKey]
+		var operation string
+		switch rng.Intn(5) {
+		case 0, 1:
+			literal := fmt.Sprint(step)
+			want = NumberValue(float64(step))
+			if step%7 == 0 {
+				literal, want = "nil", Value{}
+			}
+			operation = fmt.Sprintf("var result = m[%s] = %s;", key.source, literal)
+			reference[key.goKey] = want
+		case 2:
+			operation = fmt.Sprintf("var result = delete(m, %s);", key.source)
+			want = BoolValue(exists)
+			delete(reference, key.goKey)
+		case 3:
+			operation = fmt.Sprintf("var result = has(m, %s);", key.source)
+			want = BoolValue(exists)
+		case 4:
+			operation = fmt.Sprintf("var result; begin { result = m[%s]; } rescue { result = false; }", key.source)
+			if !exists {
+				want = BoolValue(false)
+			}
+		}
+		_, present := reference[key.goKey]
+		operation += fmt.Sprintf("var present = has(m, %s); var size = len(m);", key.source)
+		if vm.Interpret(operation) != InterpretOK {
+			t.Fatalf("step %d failed: %s", step, operation)
+		}
+		for name, expected := range map[string]Value{"result": want, "present": BoolValue(present), "size": NumberValue(float64(len(reference)))} {
+			if got := vm.globals.bindings[vm.globals.ids[name]].value; got != expected {
+				t.Fatalf("step %d (%s): %s = %v, want %v", step, operation, name, got, expected)
+			}
+		}
+	}
+	for _, key := range keys {
+		want, present := reference[key.goKey]
+		if vm.Interpret(fmt.Sprintf("var present = has(m, %s); var result; if (present) result = m[%s];", key.source, key.source)) != InterpretOK ||
+			vm.globals.bindings[vm.globals.ids["present"]].value != BoolValue(present) || vm.globals.bindings[vm.globals.ids["result"]].value != want {
+			t.Fatalf("final contents differ from Go map for %s", key.source)
+		}
+	}
+}
 
 func TestVMClassPropertyConstantWidths(t *testing.T) {
 	for _, padding := range []int{254, 255, 256, 0x010203} {

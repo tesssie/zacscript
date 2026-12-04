@@ -5,6 +5,50 @@ import (
 	"testing"
 )
 
+// This measures complete VM execution separately from the table-only tests
+// below. Compilation is excluded; VM dispatch and dynamic checks are included.
+func BenchmarkHashMapPrograms(b *testing.B) {
+	b.Run("Zacscript", func(b *testing.B) {
+		var vm VM
+		var chunk Chunk
+		if !compile(`
+			var m = HashMap();
+			for (var i = 0; i < 256; i = i + 1) m[i] = 0;
+			for (var pass = 0; pass < 16; pass = pass + 1)
+				for (var i = 0; i < 256; i = i + 1) m[i] = m[i] + 1;
+			var checksum = len(m) + m[0] + m[255];
+		`, &chunk, &vm, nil) {
+			b.Fatal("could not compile map program")
+		}
+		for b.Loop() {
+			if vm.interpretChunk(&chunk, true) != InterpretOK {
+				b.Fatal("map program failed")
+			}
+		}
+		if vm.globals.bindings[vm.globals.ids["checksum"]].value != NumberValue(288) {
+			b.Fatal("incorrect map-program checksum")
+		}
+	})
+	b.Run("Go", func(b *testing.B) {
+		var checksum float64
+		for b.Loop() {
+			m := make(map[float64]float64)
+			for i := 0; i < 256; i++ {
+				m[float64(i)] = 0
+			}
+			for pass := 0; pass < 16; pass++ {
+				for i := 0; i < 256; i++ {
+					m[float64(i)] = m[float64(i)] + 1
+				}
+			}
+			checksum = float64(len(m)) + m[0] + m[255]
+		}
+		if checksum != 288 {
+			b.Fatal("incorrect Go-program checksum")
+		}
+	})
+}
+
 func BenchmarkHashTables(b *testing.B) {
 	for _, size := range []int{8, 8192} {
 		keys, other := benchmarkKeys(size)

@@ -49,9 +49,18 @@ func (vm *VM) visitRoots(visit func(Value)) {
 	var seenInstances map[*ObjInstance]bool
 	var seenFunctions map[*ObjFunction]bool
 	var seenClasses map[*ObjClass]bool
+	var seenMaps map[*ObjHashMap]bool
 	visitRoot := func(value Value) {
 		visit(value)
 		switch value.kind {
+		case hashMapKind:
+			if seenMaps == nil {
+				seenMaps = make(map[*ObjHashMap]bool)
+			}
+			if value.hashMap != nil && !seenMaps[value.hashMap] {
+				seenMaps[value.hashMap] = true
+				pending = append(pending, value)
+			}
 		case classKind:
 			if seenClasses == nil {
 				seenClasses = make(map[*ObjClass]bool)
@@ -128,7 +137,9 @@ func (vm *VM) visitRoots(visit func(Value)) {
 			continue
 		}
 		var table *Table
-		if value.kind == classKind {
+		if value.kind == hashMapKind {
+			table = &value.hashMap.entries
+		} else if value.kind == classKind {
 			visit(internedStringValue(value.class.name))
 			table = &value.class.methods
 		} else {

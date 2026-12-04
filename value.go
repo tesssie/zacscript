@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 type valueKind uint8
 
@@ -14,6 +17,7 @@ const (
 	nativeKind      valueKind = 6
 	functionKind    valueKind = 7
 	boundMethodKind valueKind = 8
+	hashMapKind     valueKind = 9
 )
 
 type nativeFunction uint8
@@ -22,6 +26,9 @@ const (
 	hasFieldNative nativeFunction = 0
 	deleteNative   nativeFunction = 1
 	clockNative    nativeFunction = 2
+	hashMapNative  nativeFunction = 3
+	hasNative      nativeFunction = 4
+	lenNative      nativeFunction = 5
 )
 
 // Value carries the runtime type alongside its data. The zero value is nil.
@@ -31,6 +38,7 @@ type Value struct {
 	instance    *ObjInstance
 	function    *ObjFunction
 	boundMethod *ObjBoundMethod
+	hashMap     *ObjHashMap
 	number      float64
 	kind        valueKind
 	boolean     bool
@@ -63,6 +71,38 @@ type ObjInstance struct {
 type ObjBoundMethod struct {
 	receiver *ObjInstance
 	method   *ObjFunction
+}
+
+// HashMaps reuse Table without treating its tombstones as live entries.
+// Go owns storage; Zacscript traces keys and values for its string collector.
+type ObjHashMap struct {
+	entries Table
+	size    int
+}
+
+func (key Value) mapKeyError() string {
+	switch key.kind {
+	case nilKind, boolKind, stringKind:
+		return ""
+	case numberKind:
+		if math.IsNaN(key.number) {
+			return "NaN cannot be used as a map key."
+		}
+		return ""
+	default:
+		return "Map keys must be strings, numbers, booleans, or nil."
+	}
+}
+
+func (m *ObjHashMap) get(key Value) (Value, string) {
+	if message := key.mapKeyError(); message != "" {
+		return Value{}, message
+	}
+	value, found := m.entries.Get(key)
+	if !found {
+		return Value{}, "Undefined map key."
+	}
+	return value, ""
 }
 
 func NumberValue(number float64) Value {
@@ -124,5 +164,8 @@ func PrintValue(value Value) {
 		}
 	case nativeKind:
 		fmt.Print("<native fn>")
+	case hashMapKind:
+		// Do not recursively print entries: maps can contain themselves.
+		fmt.Print("<HashMap>")
 	}
 }

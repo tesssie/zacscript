@@ -129,11 +129,17 @@ func TestConcurrentGCInstanceMutation(t *testing.T) {
 				head.method = Visitor(head).visit;
 				Visitor = nil;
 				if (head.method() != "fieldValue") missing;
+				head.map = HashMap();
+				head.map["computed" + "Key"] = "map" + "Value";
+				head.map["self"] = head.map;
+				head.map["parent"] = head;
+				head.map["discarded" + "Key"] = "discarded" + "Value";
+				delete(head.map, "discardedKey");
 			`) != InterpretOK {
 				t.Fatal("VM could not mutate fields while worker was paused")
 			}
 			canonical := make(map[string]Value)
-			for _, text := range []string{"Node", "child", "text", "parent", "self", "dynamicKey", "newValue", "fieldValue", "fn", "saved", "new", "Function", "Visitor", "init", "target", "visit", "method"} {
+			for _, text := range []string{"Node", "child", "text", "parent", "self", "dynamicKey", "newValue", "fieldValue", "fn", "saved", "new", "Function", "Visitor", "init", "target", "visit", "method", "map", "computedKey", "mapValue"} {
 				canonical[text] = vm.intern(text, false)
 			}
 			release()
@@ -150,7 +156,7 @@ func TestConcurrentGCInstanceMutation(t *testing.T) {
 					}
 				}
 			}
-			for _, text := range []string{"oldValue", "overwritten"} {
+			for _, text := range []string{"oldValue", "overwritten", "discardedKey", "discardedValue"} {
 				if _, found := vm.strings.Get(StringValue(text)); found {
 					t.Fatalf("discarded field value %q survived later collections", text)
 				}

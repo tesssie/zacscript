@@ -51,6 +51,42 @@ Fields take priority over methods, even if the field is `nil` or is not callable
 
 Direct calls emit `OP_INVOKE` (or its 24-bit-name form) and avoid creating a temporary bound-method object. As in the book, the receiver and arguments are evaluated before invocation performs field/method lookup; use `(person.greet)(...)` to retrieve the method before evaluating arguments if those arguments mutate the same field. Computed-name calls use the same rules. Saved method values use the ordinary call instruction. All routes share the existing arity, frame-limit, stack-trace and rescue handling.
 
+## HashMaps
+
+```javascript
+var scores = HashMap();
+scores["Tessy"] = 95;
+scores["Alex"] = nil;
+print scores["Tessy"];        // 95
+print has(scores, "Alex");    // true: storing nil does not remove the key
+print len(scores);            // 2
+print delete(scores, "Alex"); // true
+print delete(scores, "Alex"); // false: already absent
+```
+
+`HashMap()` creates a fresh, mutable map backed by the same `Table` used for fields and class methods. It takes no arguments. Indexed assignment returns the assigned value. Maps can store any value, including other maps, instances, functions and saved methods; `map[key](args)` calls a callable entry. A missing read or call reports `Undefined map key.`, catchable with `begin`/`rescue`; use `has(map, key)` to check without failing. Like instance computed calls, immediate indexed calls evaluate arguments before looking up the entry; `(map[key])(args)` retrieves the entry first.
+
+Keys may be strings, numbers, booleans or `nil`. Key types remain distinct: `1`, `"1"` and `true` are different keys. Strings compare by text; positive and negative zero name the same numeric key. Infinities are supported, but NaN is rejected for reads, writes, membership and deletion. Objects, functions and maps are not valid keys.
+
+`has(map, key)` reports membership; `len(map)` counts **live entries**, not capacity or deleted buckets. Overwriting does not change length; successful deletion decrements it. `delete` retains its existing instance-field behaviour when its first argument is an instance. `hasField` remains instance-only; `has` and `len` are map-only for now. These built-ins are ordinary shadowable values, not new keywords. Map entries use brackets, not dot properties.
+
+Assignment aliases a map rather than copying it. Map equality tests identity, not contents. Printing any map produces `<HashMap>`, so printing cycles cannot recurse indefinitely. There are no map literals, iteration API or ordering guarantees in this first implementation. A VM and its mutable maps are not safe for concurrent use by multiple interpreting callers.
+
+Both collectors trace map keys and values, following nested and cyclic graphs without recursion. Deleted entries clear their key and value references, although bucket capacity is not automatically shrunk. Go reclaims unreachable map storage; Zacscript's collector removes unreachable interned strings. A saved method in a map keeps its receiver alive.
+
+### Testing and comparison with Go
+
+The language-level differential test runs 5,000 seeded mixed operations through the compiler and VM against an independent Go `map[any]Value`, comparing operation results, membership and live length, then checking all candidate keys. This extends the existing 50,000-operation table comparisons under both normal and forced-collision hashes. CLI tests cover errors, aliases, nesting, callable entries and recovery. Stress-GC tests cover retained keys/values, deleted-entry reclamation, receiver/map cycles, and mutation while each concurrent-worker phase is paused.
+
+Go differs deliberately: a missing Go lookup returns a zero value (with an optional presence flag); a missing Zacscript map read is an error. Go permits NaN keys even though NaN cannot match itself; Zacscript rejects them. Go also accepts other comparable key types that this feature does not expose.
+
+`BenchmarkHashTables` compares table-only hit, miss, build and churn workloads against Go maps. It uses prebuilt strings with cached hashes for Zacscript, so its results are not a claim of equivalent key-processing costs. `BenchmarkHashMapPrograms` separately compares a compiled-once Zacscript program with an equivalent Go numeric-map workload, checking checksum 288 in both. Each iteration creates 256 entries and performs 4,096 read/update operations. Compilation is excluded, but VM dispatch, dynamic checks and runtime memory management are included. Report these separately rather than attributing VM overhead to hashing.
+
+```sh
+go test -run '^$' -bench '^BenchmarkHashTables$' -benchmem -count=5
+go test -run '^$' -bench '^BenchmarkHashMapPrograms$' -benchmem -count=5
+```
+
 ## Calls have separate local variables
 
 ```javascript
@@ -97,7 +133,7 @@ print clock() - start;
 
 ## Garbage collection includes functions
 
-Zacscript's string collector traces function names and constants, nested function constants, active and suspended frames, class method tables, and bound methods' receivers and functions. It follows these objects from globals, stack values and instance fields using an iterative, cycle-aware traversal. Compiler-created functions enter the enclosing constant pool before another string allocation can collect. Both the synchronous collector and the experimental opt-in concurrent collector use this root traversal. The worker still receives only immutable string pointers.
+Zacscript's string collector traces function names and constants, nested function constants, active and suspended frames, class method tables, and bound methods' receivers and functions. It follows these objects from globals, stack values, instance fields and HashMap keys/values using an iterative, cycle-aware traversal. Compiler-created functions enter the enclosing constant pool before another string allocation can collect. Both the synchronous collector and the experimental opt-in concurrent collector use this root traversal. The worker still receives only immutable string pointers.
 
 Go reclaims function objects and chunk storage after their Go references disappear; Zacscript's collector removes unreachable canonical strings from its interner. It does not replace Go's collector. Unreachable functions therefore stop retaining their names and constants once inactive script constants and other roots have also been released.
 

@@ -20,6 +20,63 @@ func withCollectors(t *testing.T, check func(*testing.T, *VM)) {
 	}
 }
 
+func TestVMGCHashMaps(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		if vm.Interpret(`
+			class Holder {
+				init(map) { this.map = map; }
+				read() { return this.map["ke" + "pt"]; }
+			}
+			var root = HashMap();
+			root["ke" + "pt"] = "va" + "lue";
+			root["gone" + "Key"] = "gone" + "Value";
+			root["self"] = root;
+			root["nested"] = HashMap();
+			root["nested"]["holder"] = Holder(root);
+			root["read"] = root["nested"]["holder"].read;
+			Holder = nil;
+		`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("could not create cyclic map graph under stress GC")
+		}
+		vm.waitForGC()
+		canonical := make(map[string]Value)
+		for _, text := range []string{"kept", "value", "goneKey", "goneValue", "Holder", "read", "map"} {
+			entry := vm.strings.lookup(StringValue(text), hashString(text))
+			if entry == nil {
+				t.Fatalf("map publication lost %q", text)
+			}
+			canonical[text] = entry.key
+		}
+		for range 2 {
+			vm.collectGarbage()
+			for text, value := range canonical {
+				entry := vm.strings.lookup(value, value.object.hash)
+				if entry == nil || entry.key != value {
+					t.Fatalf("map graph lost canonical key/value %q", text)
+				}
+			}
+		}
+		if vm.Interpret(`var result = root["read"]() == ("val" + "ue"); delete(root, "goneKey");`) != InterpretOK ||
+			vm.globals.bindings[vm.globals.ids["result"]].value != BoolValue(true) || vm.Interpret("") != InterpretOK {
+			t.Fatal("map-rooted method or deletion failed")
+		}
+		vm.collectGarbage()
+		for _, text := range []string{"goneKey", "goneValue"} {
+			if _, found := vm.strings.Get(StringValue(text)); found {
+				t.Fatalf("deleted map entry retained %q", text)
+			}
+		}
+		if vm.Interpret(`root = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("could not release cyclic map graph")
+		}
+		vm.collectGarbage()
+		if vm.strings.count != 0 {
+			t.Fatal("unreachable cyclic maps retained strings")
+		}
+	})
+}
+
 func TestVMGCMethods(t *testing.T) {
 	withCollectors(t, func(t *testing.T, vm *VM) {
 		vm.stressGC = true

@@ -92,6 +92,15 @@ func (g *globalTable) intern(name string) (int, bool) {
 	case "clock":
 		binding.value = Value{kind: nativeKind, native: clockNative}
 		binding.defined = true
+	case "HashMap":
+		binding.value = Value{kind: nativeKind, native: hashMapNative}
+		binding.defined = true
+	case "has":
+		binding.value = Value{kind: nativeKind, native: hasNative}
+		binding.defined = true
+	case "len":
+		binding.value = Value{kind: nativeKind, native: lenNative}
+		binding.defined = true
 	}
 	g.bindings = append(g.bindings, binding)
 	return id, true
@@ -265,7 +274,16 @@ func (vm *VM) run() InterpretResult {
 				copy(vm.Stack[slot+1:], vm.Stack[slot+2:])
 				vm.pop()
 			}
-			errorMessage = vm.invoke(name, count, slot)
+			if indexed && vm.Stack[slot].kind == hashMapKind {
+				var callee Value
+				callee, errorMessage = vm.Stack[slot].hashMap.get(name)
+				if errorMessage == "" {
+					vm.Stack[slot] = callee
+					errorMessage = vm.callValue(callee, count, slot)
+				}
+			} else {
+				errorMessage = vm.invoke(name, count, slot)
+			}
 		case OpCall:
 			count, ok := vm.Chunk.readOperand(vm.IP, 1)
 			if !ok || available < count+1 {
@@ -309,6 +327,29 @@ func (vm *VM) run() InterpretResult {
 				if !frame.constantsInterned {
 					name = vm.intern(name.object.text, false)
 				}
+			}
+			if indexed && receiver.kind == hashMapKind {
+				var result Value
+				if set {
+					if errorMessage = name.mapKeyError(); errorMessage != "" {
+						break
+					}
+					result = vm.Stack[vm.StackTop-1]
+					if receiver.hashMap.entries.set(name, result, hashKey(name)) {
+						receiver.hashMap.size++
+					}
+				} else {
+					result, errorMessage = receiver.hashMap.get(name)
+					if errorMessage != "" {
+						break
+					}
+					if result.kind == stringKind {
+						result = vm.intern(result.object.text, false)
+					}
+				}
+				vm.truncateStack(slot)
+				vm.push(result)
+				break
 			}
 			if receiver.kind != instanceKind {
 				errorMessage = "Only instances have properties."
@@ -595,6 +636,25 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 			return fmt.Sprintf("Expected 0 arguments but got %d.", count)
 		}
 	case nativeKind:
+		if callee.native == hashMapNative || callee.native == lenNative {
+			expected := 0
+			if callee.native == lenNative {
+				expected = 1
+			}
+			if count != expected {
+				return fmt.Sprintf("Expected %d arguments but got %d.", expected, count)
+			}
+			if callee.native == hashMapNative {
+				result = Value{kind: hashMapKind, hashMap: &ObjHashMap{}}
+			} else {
+				value := vm.Stack[slot+1]
+				if value.kind != hashMapKind {
+					return "Argument to len must be a HashMap."
+				}
+				result = NumberValue(float64(value.hashMap.size))
+			}
+			break
+		}
 		if callee.native == clockNative {
 			if count != 0 {
 				return fmt.Sprintf("Expected 0 arguments but got %d.", count)
@@ -602,14 +662,36 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 			result = NumberValue(time.Since(clockStart).Seconds())
 			break
 		}
-		if callee.native != hasFieldNative && callee.native != deleteNative {
+		if callee.native != hasFieldNative && callee.native != deleteNative && callee.native != hasNative {
 			return "Invalid native function."
 		}
 		if count != 2 {
 			return fmt.Sprintf("Expected 2 arguments but got %d.", count)
 		}
 		receiver, name := vm.Stack[slot+1], vm.Stack[slot+2]
+		if callee.native == hasNative || (callee.native == deleteNative && receiver.kind == hashMapKind) {
+			if receiver.kind != hashMapKind {
+				return "First argument to has must be a HashMap."
+			}
+			if message := name.mapKeyError(); message != "" {
+				return message
+			}
+			found := false
+			if callee.native == hasNative {
+				_, found = receiver.hashMap.entries.Get(name)
+			} else {
+				found = receiver.hashMap.entries.Delete(name)
+				if found {
+					receiver.hashMap.size--
+				}
+			}
+			result = BoolValue(found)
+			break
+		}
 		if receiver.kind != instanceKind {
+			if callee.native == deleteNative {
+				return "First argument to delete must be an instance or HashMap."
+			}
 			return "First argument must be an instance."
 		}
 		if name.kind != stringKind {
