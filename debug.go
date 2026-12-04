@@ -29,6 +29,16 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return constantInstruction("OP_CLASS", chunk, offset, 1)
 	case OpClassLong:
 		return constantInstruction("OP_CLASS_LONG", chunk, offset, 3)
+	case OpMethod:
+		return constantInstruction("OP_METHOD", chunk, offset, 1)
+	case OpMethodLong:
+		return constantInstruction("OP_METHOD_LONG", chunk, offset, 3)
+	case OpInvoke:
+		return invokeInstruction("OP_INVOKE", chunk, offset, 1)
+	case OpInvokeLong:
+		return invokeInstruction("OP_INVOKE_LONG", chunk, offset, 3)
+	case OpInvokeIndex:
+		return localInstruction("OP_INVOKE_INDEX", chunk, offset, 1)
 	case OpCall:
 		return localInstruction("OP_CALL", chunk, offset, 1)
 	case OpGetProperty:
@@ -154,6 +164,23 @@ func constantInstruction(name string, chunk *Chunk, offset int, operandBytes int
 		fmt.Println("'")
 	}
 	return offset + 1 + operandBytes
+}
+
+func invokeInstruction(name string, chunk *Chunk, offset, width int) int {
+	index, ok := chunk.readOperand(offset+1, width)
+	count, countOK := chunk.readOperand(offset+1+width, 1)
+	if !ok || !countOK {
+		fmt.Printf("%-16s <missing operand>\n", name)
+		return len(chunk.Code)
+	}
+	fmt.Printf("%-16s (%d args) %4d ", name, count, index)
+	if index >= len(chunk.Constants.Values) {
+		fmt.Println("<invalid constant index>")
+	} else {
+		PrintValue(chunk.Constants.Values[index])
+		fmt.Println()
+	}
+	return offset + width + 2
 }
 
 func globalInstruction(name string, chunk *Chunk, offset int) int {

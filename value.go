@@ -5,14 +5,15 @@ import "fmt"
 type valueKind uint8
 
 const (
-	nilKind      valueKind = 0
-	numberKind   valueKind = 1
-	boolKind     valueKind = 2
-	stringKind   valueKind = 3
-	classKind    valueKind = 4
-	instanceKind valueKind = 5
-	nativeKind   valueKind = 6
-	functionKind valueKind = 7
+	nilKind         valueKind = 0
+	numberKind      valueKind = 1
+	boolKind        valueKind = 2
+	stringKind      valueKind = 3
+	classKind       valueKind = 4
+	instanceKind    valueKind = 5
+	nativeKind      valueKind = 6
+	functionKind    valueKind = 7
+	boundMethodKind valueKind = 8
 )
 
 type nativeFunction uint8
@@ -25,14 +26,15 @@ const (
 
 // Value carries the runtime type alongside its data. The zero value is nil.
 type Value struct {
-	object   *ObjString
-	class    *ObjClass
-	instance *ObjInstance
-	function *ObjFunction
-	number   float64
-	kind     valueKind
-	boolean  bool
-	native   nativeFunction
+	object      *ObjString
+	class       *ObjClass
+	instance    *ObjInstance
+	function    *ObjFunction
+	boundMethod *ObjBoundMethod
+	number      float64
+	kind        valueKind
+	boolean     bool
+	native      nativeFunction
 }
 
 // Each function owns its bytecode. Go reclaims the object and chunk;
@@ -43,10 +45,10 @@ type ObjFunction struct {
 	name  *ObjString
 }
 
-// ObjClass has only an immutable name until methods are introduced.
-// Go reclaims the class itself; Zacscript traces its name during string GC.
+// Go reclaims classes and methods; Zacscript traces their reachable strings.
 type ObjClass struct {
-	name *ObjString
+	name    *ObjString
+	methods Table
 }
 
 // Go owns instances and their field-table storage, including unreachable cycles.
@@ -54,6 +56,13 @@ type ObjClass struct {
 type ObjInstance struct {
 	class  *ObjClass
 	fields Table
+}
+
+// A method value preserves its original receiver even if stored on another
+// instance. It is not a closure and does not capture enclosing local variables.
+type ObjBoundMethod struct {
+	receiver *ObjInstance
+	method   *ObjFunction
 }
 
 func NumberValue(number float64) Value {
@@ -103,11 +112,15 @@ func PrintValue(value Value) {
 		fmt.Print(value.class.name.text)
 	case instanceKind:
 		fmt.Print(value.instance.class.name.text, " instance")
-	case functionKind:
-		if value.function == nil || value.function.name == nil {
+	case functionKind, boundMethodKind:
+		function := value.function
+		if value.kind == boundMethodKind {
+			function = value.boundMethod.method
+		}
+		if function == nil || function.name == nil {
 			fmt.Print("<script>")
 		} else {
-			fmt.Printf("<fn %s>", value.function.name.text)
+			fmt.Printf("<fn %s>", function.name.text)
 		}
 	case nativeKind:
 		fmt.Print("<native fn>")

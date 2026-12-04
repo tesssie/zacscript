@@ -20,6 +20,54 @@ func withCollectors(t *testing.T, check func(*testing.T, *VM)) {
 	}
 }
 
+func TestVMGCMethods(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		if vm.Interpret(`
+			class Person {
+				init() { this.name = "Ad" + "a"; this.self = this; }
+				read() { return this.name + "!"; }
+			}
+			var person = Person();
+			var saved = person.read;
+			person.cycle = saved;
+			person = nil;
+			Person = nil;
+		`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("could not compile methods and retain only a bound receiver")
+		}
+		vm.waitForGC()
+		canonical := make(map[string]Value)
+		for _, text := range []string{"Person", "read", "init", "name", "Ad", "a", "Ada", "!"} {
+			entry := vm.strings.lookup(StringValue(text), hashString(text))
+			if entry == nil {
+				t.Fatalf("compilation or construction lost %q", text)
+			}
+			canonical[text] = entry.key
+		}
+		for range 2 {
+			vm.collectGarbage()
+			for text, value := range canonical {
+				entry := vm.strings.lookup(value, value.object.hash)
+				if entry == nil || entry.key != value {
+					t.Fatalf("bound-method graph lost canonical string %q", text)
+				}
+			}
+		}
+		if vm.Interpret(`var result = saved() == ("Ada" + "!");`) != InterpretOK ||
+			vm.globals.bindings[vm.globals.ids["result"]].value != BoolValue(true) {
+			t.Fatal("saved method did not retain its receiver and constants")
+		}
+		if vm.Interpret(`saved = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("could not release bound method")
+		}
+		vm.collectGarbage()
+		if vm.strings.count != 0 {
+			t.Fatal("unreachable method/receiver cycle retained strings")
+		}
+	})
+}
+
 func TestVMGCFunctions(t *testing.T) {
 	withCollectors(t, func(t *testing.T, vm *VM) {
 		vm.stressGC = true

@@ -122,11 +122,18 @@ func TestConcurrentGCInstanceMutation(t *testing.T) {
 				}
 				head.fn = make();
 				make = nil;
+				class Visitor {
+					init(target) { this.target = target; }
+					visit() { return this.target.dynamicKey; }
+				}
+				head.method = Visitor(head).visit;
+				Visitor = nil;
+				if (head.method() != "fieldValue") missing;
 			`) != InterpretOK {
 				t.Fatal("VM could not mutate fields while worker was paused")
 			}
 			canonical := make(map[string]Value)
-			for _, text := range []string{"Node", "child", "text", "parent", "self", "dynamicKey", "newValue", "fieldValue", "fn", "saved", "new", "Function"} {
+			for _, text := range []string{"Node", "child", "text", "parent", "self", "dynamicKey", "newValue", "fieldValue", "fn", "saved", "new", "Function", "Visitor", "init", "target", "visit", "method"} {
 				canonical[text] = vm.intern(text, false)
 			}
 			release()

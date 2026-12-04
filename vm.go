@@ -216,6 +216,56 @@ func (vm *VM) run() InterpretResult {
 				name = vm.intern(name.object.text, false)
 			}
 			vm.push(ClassValue(name.object))
+		case OpMethod, OpMethodLong, OpInvoke, OpInvokeLong, OpInvokeIndex:
+			var name Value
+			indexed := instruction == OpInvokeIndex
+			if !indexed {
+				width := 1
+				if instruction == OpMethodLong || instruction == OpInvokeLong {
+					width = 3
+				}
+				index, ok := vm.Chunk.readOperand(vm.IP, width)
+				if !ok || index >= len(vm.Chunk.Constants.Values) {
+					return InterpretRuntimeError
+				}
+				vm.IP += width
+				name = vm.Chunk.Constants.Values[index]
+				if name.kind != stringKind || name.object == nil {
+					return InterpretRuntimeError
+				}
+				if !frame.constantsInterned {
+					name = vm.intern(name.object.text, false)
+				}
+			}
+			if instruction == OpMethod || instruction == OpMethodLong {
+				if available < 2 {
+					return InterpretRuntimeError
+				}
+				class, method := vm.Stack[vm.StackTop-2], vm.Stack[vm.StackTop-1]
+				if class.kind != classKind || class.class == nil || method.kind != functionKind || method.function == nil {
+					return InterpretRuntimeError
+				}
+				class.class.methods.set(name, method, name.object.hash)
+				vm.pop()
+				break
+			}
+			count, ok := vm.Chunk.readOperand(vm.IP, 1)
+			operands := count + 1
+			if indexed {
+				operands++
+			}
+			if !ok || available < operands {
+				return InterpretRuntimeError
+			}
+			vm.IP++
+			slot := vm.StackTop - operands
+			if indexed {
+				name = vm.Stack[slot+1]
+				// Remove the key, leaving the receiver followed by arguments.
+				copy(vm.Stack[slot+1:], vm.Stack[slot+2:])
+				vm.pop()
+			}
+			errorMessage = vm.invoke(name, count, slot)
 		case OpCall:
 			count, ok := vm.Chunk.readOperand(vm.IP, 1)
 			if !ok || available < count+1 {
@@ -223,74 +273,7 @@ func (vm *VM) run() InterpretResult {
 			}
 			vm.IP++
 			slot := vm.StackTop - count - 1
-			callee := vm.Stack[slot]
-			var result Value
-			switch callee.kind {
-			case functionKind:
-				function := callee.function
-				if function == nil || function.arity < 0 || function.arity > 255 {
-					return InterpretRuntimeError
-				}
-				if count != function.arity {
-					errorMessage = fmt.Sprintf("Expected %d arguments but got %d.", function.arity, count)
-					break
-				}
-				if len(vm.frames) == maxCallFrames {
-					errorMessage = "Stack overflow."
-					break
-				}
-				frame.ip = vm.IP
-				vm.frames = append(vm.frames, callFrame{
-					function: function, chunk: &function.chunk, base: slot,
-					handlerBase: len(vm.handlers), constantsInterned: function.chunk.globals == &vm.globals,
-				})
-				vm.Chunk, vm.IP = &function.chunk, 0
-				continue
-			case classKind:
-				if count != 0 {
-					errorMessage = fmt.Sprintf("Expected 0 arguments but got %d.", count)
-					break
-				}
-				result = Value{kind: instanceKind, instance: &ObjInstance{class: callee.class}}
-			case nativeKind:
-				if callee.native == clockNative {
-					if count != 0 {
-						errorMessage = fmt.Sprintf("Expected 0 arguments but got %d.", count)
-					} else {
-						result = NumberValue(time.Since(clockStart).Seconds())
-					}
-					break
-				}
-				if callee.native != hasFieldNative && callee.native != deleteNative {
-					return InterpretRuntimeError
-				}
-				if count != 2 {
-					errorMessage = fmt.Sprintf("Expected 2 arguments but got %d.", count)
-					break
-				}
-				receiver, name := vm.Stack[slot+1], vm.Stack[slot+2]
-				if receiver.kind != instanceKind {
-					errorMessage = "First argument must be an instance."
-					break
-				}
-				if name.kind != stringKind {
-					errorMessage = "Field name must be a string."
-					break
-				}
-				found := false
-				if callee.native == hasFieldNative {
-					_, found = receiver.instance.fields.Get(name)
-				} else {
-					found = receiver.instance.fields.Delete(name)
-				}
-				result = BoolValue(found)
-			default:
-				errorMessage = "Can only call functions and classes."
-			}
-			if errorMessage == "" {
-				vm.truncateStack(slot)
-				vm.push(result)
-			}
+			errorMessage = vm.callValue(vm.Stack[slot], count, slot)
 		case OpGetProperty, OpGetPropertyLong, OpSetProperty, OpSetPropertyLong, OpGetIndex, OpSetIndex:
 			set := instruction == OpSetProperty || instruction == OpSetPropertyLong || instruction == OpSetIndex
 			indexed := instruction == OpGetIndex || instruction == OpSetIndex
@@ -346,8 +329,17 @@ func (vm *VM) run() InterpretResult {
 				var found bool
 				result, found = receiver.instance.fields.Get(name)
 				if !found {
-					errorMessage = fmt.Sprintf("Undefined property '%s'.", name.object.text)
-					break
+					method, exists := receiver.instance.class.methods.Get(name)
+					if !exists {
+						errorMessage = fmt.Sprintf("Undefined property '%s'.", name.object.text)
+						break
+					}
+					if method.kind != functionKind || method.function == nil {
+						return InterpretRuntimeError
+					}
+					result = Value{kind: boundMethodKind, boundMethod: &ObjBoundMethod{
+						receiver: receiver.instance, method: method.function,
+					}}
 				}
 				if result.kind == stringKind {
 					// Caller-owned instances may contain noncanonical strings.
@@ -551,6 +543,114 @@ func (vm *VM) run() InterpretResult {
 		}
 	}
 	return InterpretRuntimeError
+}
+
+// All calls share frame/arity checks. Methods differ only in slot zero: it
+// contains the receiver instead of the function being called.
+func (vm *VM) callFunction(function *ObjFunction, count, slot int) string {
+	if function == nil || function.arity < 0 || function.arity > 255 {
+		return "Invalid function."
+	}
+	if count != function.arity {
+		return fmt.Sprintf("Expected %d arguments but got %d.", function.arity, count)
+	}
+	if len(vm.frames) == maxCallFrames {
+		return "Stack overflow."
+	}
+	vm.frames[len(vm.frames)-1].ip = vm.IP
+	vm.frames = append(vm.frames, callFrame{
+		function: function, chunk: &function.chunk, base: slot,
+		handlerBase: len(vm.handlers), constantsInterned: function.chunk.globals == &vm.globals,
+	})
+	vm.Chunk, vm.IP = &function.chunk, 0
+	return ""
+}
+
+func (vm *VM) callValue(callee Value, count, slot int) string {
+	var result Value
+	switch callee.kind {
+	case functionKind:
+		return vm.callFunction(callee.function, count, slot)
+	case boundMethodKind:
+		if callee.boundMethod == nil || callee.boundMethod.receiver == nil {
+			return "Invalid bound method."
+		}
+		vm.Stack[slot] = Value{kind: instanceKind, instance: callee.boundMethod.receiver}
+		return vm.callFunction(callee.boundMethod.method, count, slot)
+	case classKind:
+		if callee.class == nil {
+			return "Invalid class."
+		}
+		result = Value{kind: instanceKind, instance: &ObjInstance{class: callee.class}}
+		vm.Stack[slot] = result
+		// Table keys compare string contents, so this lookup needs neither a
+		// VM allocation nor a permanently rooted canonical "init" string.
+		if initializer, ok := callee.class.methods.Get(StringValue("init")); ok {
+			if initializer.kind != functionKind {
+				return "Invalid initializer."
+			}
+			return vm.callFunction(initializer.function, count, slot)
+		}
+		if count != 0 {
+			return fmt.Sprintf("Expected 0 arguments but got %d.", count)
+		}
+	case nativeKind:
+		if callee.native == clockNative {
+			if count != 0 {
+				return fmt.Sprintf("Expected 0 arguments but got %d.", count)
+			}
+			result = NumberValue(time.Since(clockStart).Seconds())
+			break
+		}
+		if callee.native != hasFieldNative && callee.native != deleteNative {
+			return "Invalid native function."
+		}
+		if count != 2 {
+			return fmt.Sprintf("Expected 2 arguments but got %d.", count)
+		}
+		receiver, name := vm.Stack[slot+1], vm.Stack[slot+2]
+		if receiver.kind != instanceKind {
+			return "First argument must be an instance."
+		}
+		if name.kind != stringKind {
+			return "Field name must be a string."
+		}
+		found := false
+		if callee.native == hasFieldNative {
+			_, found = receiver.instance.fields.Get(name)
+		} else {
+			found = receiver.instance.fields.Delete(name)
+		}
+		result = BoolValue(found)
+	default:
+		return "Can only call functions and classes."
+	}
+	vm.truncateStack(slot)
+	vm.push(result)
+	return ""
+}
+
+func (vm *VM) invoke(name Value, count, slot int) string {
+	receiver := vm.Stack[slot]
+	if receiver.kind != instanceKind {
+		return "Only instances have methods."
+	}
+	if name.kind != stringKind {
+		return "Field name must be a string."
+	}
+	// Fields shadow methods, including nil and other noncallable fields.
+	if field, found := receiver.instance.fields.Get(name); found {
+		vm.Stack[slot] = field
+		return vm.callValue(field, count, slot)
+	}
+	method, found := receiver.instance.class.methods.Get(name)
+	if !found {
+		return fmt.Sprintf("Undefined property '%s'.", name.object.text)
+	}
+	if method.kind != functionKind {
+		return "Invalid method."
+	}
+	return vm.callFunction(method.function, count, slot)
 }
 
 func (vm *VM) handleRuntimeError(message string) bool {

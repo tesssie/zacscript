@@ -10,9 +10,9 @@ func TestVMClassPropertyConstantWidths(t *testing.T) {
 	for _, padding := range []int{254, 255, 256, 0x010203} {
 		t.Run(fmt.Sprint(padding), func(t *testing.T) {
 			var vm VM
-			source := strings.Repeat("0;", padding) + `class Box {} var b = Box(); b.field = 9; var answer = b.field;`
-			if vm.Interpret(source) != InterpretOK || vm.globals.bindings[vm.globals.ids["answer"]].value != NumberValue(9) {
-				t.Fatal("class or field instruction decoded the wrong constant index")
+			source := strings.Repeat("0;", padding) + `class Box { init(n) { this.field = n; } method(n) { return this.field * 10 + n; } } var b = Box(9); var answer = b.method(3); var bound = b.method; var indirect = bound(7);`
+			if vm.Interpret(source) != InterpretOK || vm.globals.bindings[vm.globals.ids["answer"]].value != NumberValue(93) || vm.globals.bindings[vm.globals.ids["indirect"]].value != NumberValue(97) {
+				t.Fatal("class, field or method instruction decoded the wrong constant index")
 			}
 		})
 	}
@@ -59,6 +59,19 @@ func TestVMInterpretChunk(t *testing.T) {
 		{"truncated long class", []byte{OpClassLong, 0, 0}, InterpretRuntimeError},
 		{"class name must be a string", []byte{OpClass, 0, OpHalt}, InterpretRuntimeError},
 		{"invalid class name index", []byte{OpClass, 1, OpHalt}, InterpretRuntimeError},
+		{"truncated method", []byte{OpMethod}, InterpretRuntimeError},
+		{"truncated long method", []byte{OpMethodLong, 0, 0}, InterpretRuntimeError},
+		{"method underflow", []byte{OpMethod, 0}, InterpretRuntimeError},
+		{"method name must be string", []byte{OpNil, OpNil, OpMethod, 0}, InterpretRuntimeError},
+		{"truncated invoke", []byte{OpInvoke}, InterpretRuntimeError},
+		{"invoke missing argument count", []byte{OpInvoke, 0}, InterpretRuntimeError},
+		{"truncated long invoke", []byte{OpInvokeLong, 0, 0}, InterpretRuntimeError},
+		{"long invoke missing argument count", []byte{OpInvokeLong, 0, 0, 0}, InterpretRuntimeError},
+		{"invoke name must be string", []byte{OpNil, OpInvoke, 0, 0}, InterpretRuntimeError},
+		{"invoke invalid name index", []byte{OpNil, OpInvoke, 1, 0}, InterpretRuntimeError},
+		{"truncated indexed invoke", []byte{OpInvokeIndex}, InterpretRuntimeError},
+		{"indexed invoke underflow", []byte{OpNil, OpInvokeIndex, 0}, InterpretRuntimeError},
+		{"indexed invoke missing argument", []byte{OpNil, OpNil, OpInvokeIndex, 1}, InterpretRuntimeError},
 		{"truncated call", []byte{OpCall}, InterpretRuntimeError},
 		{"call without callee", []byte{OpCall, 0, OpHalt}, InterpretRuntimeError},
 		{"call missing argument", []byte{OpNil, OpCall, 1, OpHalt}, InterpretRuntimeError},

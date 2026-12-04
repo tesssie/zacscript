@@ -2,6 +2,38 @@ package main
 
 import "fmt"
 
+func ExampleDisassembleChunk_methods() {
+	var chunk Chunk
+	chunk.AddConstant(StringValue("greet"))
+	chunk.Write(OpMethod, 1)
+	chunk.Write(0, 1)
+	chunk.writeLongInstruction(OpMethodLong, 0, 1)
+	chunk.Write(OpInvoke, 2)
+	chunk.Write(0, 2)
+	chunk.Write(2, 2)
+	chunk.writeLongInstruction(OpInvokeLong, 0, 2)
+	chunk.Write(1, 2)
+	chunk.Write(OpInvokeIndex, 3)
+	chunk.Write(3, 3)
+	chunk.Write(OpInvoke, 4)
+	chunk.Write(1, 4)
+	chunk.Write(0, 4)
+	chunk.Write(OpInvokeLong, 5)
+	chunk.Write(0, 5)
+	chunk.Write(0, 5)
+	chunk.Write(0, 5) // Missing argument count must not read beyond the chunk.
+	DisassembleChunk(&chunk, "methods")
+	// Output:
+	// == methods ==
+	// 0000    1 OP_METHOD           0 "greet"
+	// 0002    | OP_METHOD_LONG      0 "greet"
+	// 0006    2 OP_INVOKE        (2 args)    0 greet
+	// 0009    | OP_INVOKE_LONG   (1 args)    0 greet
+	// 0014    3 OP_INVOKE_INDEX     3
+	// 0016    4 OP_INVOKE        (0 args)    1 <invalid constant index>
+	// 0019    5 OP_INVOKE_LONG   <missing operand>
+}
+
 func ExampleDisassembleChunk_localSlots() {
 	var chunk Chunk
 	chunk.Write(OpGetLocal, 1)

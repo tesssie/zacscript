@@ -32,6 +32,7 @@ type parser struct {
 	hadError         bool
 	panicMode        bool
 	firstConditional Token
+	classDepth       int
 }
 
 // Function-local state must not leak across nested declarations. Scanner and
@@ -45,6 +46,7 @@ type functionCompiler struct {
 	loop         *jumpTarget
 	rescue       *jumpTarget
 	handlerDepth int
+	initializer  bool
 }
 
 type jumpTarget struct {
@@ -166,13 +168,13 @@ func (p *parser) funDeclaration() {
 		}
 		p.locals[len(p.locals)-1].initialized = true
 	}
-	p.functionBody(name)
+	p.functionBody(name, false)
 	if !p.panicMode {
 		p.defineVariable(name)
 	}
 }
 
-func (p *parser) functionBody(name Token) {
+func (p *parser) functionBody(name Token, method bool) {
 	function := &ObjFunction{chunk: Chunk{globals: &p.vm.globals}}
 	// Publish the function in its enclosing chunk before allocating its name
 	// or body strings, so stress GC sees the entire compiler chain.
@@ -185,6 +187,10 @@ func (p *parser) functionBody(name Token) {
 	p.functionCompiler = &functionCompiler{
 		enclosing: enclosing, function: function, chunk: &function.chunk,
 		scopeDepth: 1, locals: []local{{initialized: true}}, // Slot zero holds the callee.
+		initializer: method && name.Lexeme == "init",
+	}
+	if method {
+		p.locals[0].name = "this" // Methods receive their instance in slot zero.
 	}
 	defer func() { p.functionCompiler = enclosing }()
 	p.consume(TokenLeftParen, "Expect '(' after function name.")
@@ -210,8 +216,17 @@ func (p *parser) functionBody(name Token) {
 	if !p.panicMode {
 		p.blockContents()
 	}
-	p.chunk.Write(OpNil, p.previous.Line)
-	p.chunk.Write(OpReturn, p.previous.Line)
+	p.emitReturn(p.previous.Line)
+}
+
+func (p *parser) emitReturn(line int) {
+	if p.initializer {
+		p.chunk.Write(OpGetLocal, line)
+		p.chunk.Write(0, line)
+	} else {
+		p.chunk.Write(OpNil, line)
+	}
+	p.chunk.Write(OpReturn, line)
 }
 
 func (p *parser) returnStatement() {
@@ -221,8 +236,13 @@ func (p *parser) returnStatement() {
 		return
 	}
 	if p.match(TokenSemicolon) {
-		p.chunk.Write(OpNil, keyword.Line)
+		p.emitReturn(keyword.Line)
+		return
 	} else {
+		if p.initializer {
+			p.errorAt(keyword, "Cannot return a value from an initializer.")
+			return
+		}
 		p.parsePrecedence(precAssignment)
 		p.consume(TokenSemicolon, "Expect ';' after return value.")
 	}
@@ -275,7 +295,24 @@ func (p *parser) classDeclaration() {
 	}
 	p.defineVariable(name)
 	p.consume(TokenLeftBrace, "Expect '{' before class body.")
+	// Keep the class on the stack while its methods are installed. Its name
+	// is already defined, so method bodies may refer to a global class itself.
+	p.namedVariable(name, false)
+	p.classDepth++
+	defer func() { p.classDepth-- }()
+	for !p.panicMode && p.current.Type != TokenRightBrace && p.current.Type != TokenEOF {
+		p.consume(TokenIdentifier, "Expect method name.")
+		if p.panicMode {
+			break
+		}
+		method := p.previous
+		p.functionBody(method, true)
+		if !p.panicMode {
+			p.emitNameInstruction(OpMethod, OpMethodLong, method)
+		}
+	}
 	p.consume(TokenRightBrace, "Expect '}' after class body.")
+	p.chunk.Write(OpPop, name.Line)
 }
 
 func (p *parser) emitNameInstruction(short, long byte, name Token) {
@@ -718,6 +755,12 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	canAssign := minimum == precAssignment
 	if p.previous.Type == TokenIdentifier {
 		p.variable(canAssign)
+	} else if p.previous.Type == TokenThis {
+		if p.classDepth == 0 {
+			p.errorAt(p.previous, "Cannot use 'this' outside of a class.")
+			return
+		}
+		p.variable(false)
 	} else {
 		prefix := ruleFor(p.previous.Type).prefix
 		if prefix == nil {
@@ -748,7 +791,10 @@ func (p *parser) parsePrecedence(minimum precedence) {
 }
 
 func (p *parser) variable(canAssign bool) {
-	name := p.previous
+	p.namedVariable(p.previous, canAssign)
+}
+
+func (p *parser) namedVariable(name Token, canAssign bool) {
 	slot := p.resolveLocal(name)
 	get, set := OpGetGlobal, OpSetGlobal
 	if slot >= 0 {
@@ -856,12 +902,20 @@ func (p *parser) grouping() {
 }
 
 func (p *parser) call() {
+	count := p.argumentList()
+	if !p.panicMode {
+		p.chunk.Write(OpCall, p.previous.Line)
+		p.chunk.Write(byte(count), p.previous.Line)
+	}
+}
+
+func (p *parser) argumentList() int {
 	count := 0
 	if p.current.Type != TokenRightParen {
 		for {
 			if count == 255 {
 				p.errorAt(p.current, "Cannot have more than 255 arguments.")
-				return
+				return count
 			}
 			p.parsePrecedence(precAssignment)
 			count++
@@ -871,10 +925,7 @@ func (p *parser) call() {
 		}
 	}
 	p.consume(TokenRightParen, "Expect ')' after arguments.")
-	if !p.panicMode {
-		p.chunk.Write(OpCall, p.previous.Line)
-		p.chunk.Write(byte(count), p.previous.Line)
-	}
+	return count
 }
 
 func (p *parser) dot(canAssign bool) {
@@ -887,6 +938,13 @@ func (p *parser) dot(canAssign bool) {
 	if canAssign && p.match(TokenEqual) {
 		p.parsePrecedence(precAssignment)
 		short, long = OpSetProperty, OpSetPropertyLong
+	} else if p.match(TokenLeftParen) {
+		count := p.argumentList()
+		if !p.panicMode {
+			p.emitNameInstruction(OpInvoke, OpInvokeLong, name)
+			p.chunk.Write(byte(count), p.previous.Line)
+		}
+		return
 	}
 	if !p.panicMode {
 		p.emitNameInstruction(short, long, name)
@@ -901,6 +959,13 @@ func (p *parser) subscript(canAssign bool) {
 	if canAssign && p.match(TokenEqual) {
 		p.parsePrecedence(precAssignment)
 		opcode = OpSetIndex
+	} else if p.match(TokenLeftParen) {
+		count := p.argumentList()
+		if !p.panicMode {
+			p.chunk.Write(OpInvokeIndex, end.Line)
+			p.chunk.Write(byte(count), p.previous.Line)
+		}
+		return
 	}
 	if !p.panicMode {
 		p.chunk.Write(opcode, end.Line)

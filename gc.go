@@ -48,11 +48,22 @@ func (vm *VM) visitRoots(visit func(Value)) {
 	var pending []Value
 	var seenInstances map[*ObjInstance]bool
 	var seenFunctions map[*ObjFunction]bool
+	var seenClasses map[*ObjClass]bool
 	visitRoot := func(value Value) {
 		visit(value)
 		switch value.kind {
 		case classKind:
-			visit(internedStringValue(value.class.name))
+			if seenClasses == nil {
+				seenClasses = make(map[*ObjClass]bool)
+			}
+			if value.class != nil && !seenClasses[value.class] {
+				seenClasses[value.class] = true
+				pending = append(pending, value)
+			}
+		case boundMethodKind:
+			if value.boundMethod != nil {
+				pending = append(pending, value)
+			}
 		case instanceKind:
 			if seenInstances == nil {
 				seenInstances = make(map[*ObjInstance]bool)
@@ -101,6 +112,11 @@ func (vm *VM) visitRoots(visit func(Value)) {
 		value := pending[last]
 		pending[last] = Value{}
 		pending = pending[:last]
+		if value.kind == boundMethodKind {
+			visitRoot(Value{kind: instanceKind, instance: value.boundMethod.receiver})
+			visitRoot(Value{kind: functionKind, function: value.boundMethod.method})
+			continue
+		}
 		if value.kind == functionKind {
 			function := value.function
 			if function.name != nil {
@@ -111,9 +127,16 @@ func (vm *VM) visitRoots(visit func(Value)) {
 			}
 			continue
 		}
-		instance := value.instance
-		visit(internedStringValue(instance.class.name))
-		for _, entry := range instance.fields.entries {
+		var table *Table
+		if value.kind == classKind {
+			visit(internedStringValue(value.class.name))
+			table = &value.class.methods
+		} else {
+			instance := value.instance
+			visitRoot(Value{kind: classKind, class: instance.class})
+			table = &instance.fields
+		}
+		for _, entry := range table.entries {
 			if entry.state == bucketOccupied {
 				visitRoot(entry.key)
 				visitRoot(entry.value)

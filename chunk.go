@@ -48,6 +48,11 @@ const OpSetProperty byte = 39
 const OpSetPropertyLong byte = 40
 const OpGetIndex byte = 41
 const OpSetIndex byte = 42
+const OpMethod byte = 43
+const OpMethodLong byte = 44
+const OpInvoke byte = 45
+const OpInvokeLong byte = 46
+const OpInvokeIndex byte = 47
 
 const maxLongOperand = 0xFFFFFF
 

@@ -1,6 +1,6 @@
 # Zacscript
 
-The current interpreter supports user-defined functions, calls, recursion and return statements. See [Calls and functions](docs/functions.md) for examples, limits, GC integration and the remaining closure/method boundaries. Run a script with `go run . path/to/script.zac`, or use `go run .` for the line-oriented REPL.
+The current interpreter supports user-defined functions, calls, recursion, return statements, class methods, `this`, initializers and bound-method values. See [Calls and functions](docs/functions.md) for examples, limits, GC integration and the remaining closure/inheritance boundaries. Run a script with `go run . path/to/script.zac`, or use `go run .` for the line-oriented REPL.
 
 ## Historical notes: Chapter 14, step 1
 
