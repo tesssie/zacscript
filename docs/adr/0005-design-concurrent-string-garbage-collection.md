@@ -12,6 +12,16 @@ The present runtime has one executing interpreter per VM and only immutable stri
 
 Go's runtime performs most marking and sweeping concurrently with application execution, with global coordination pauses and individual goroutine stack-scanning stops. Its initial global pause enables write barriers; it does not copy every application's roots in that pause. A background goroutine alone does not reproduce that design.
 
+### Go also has collection pauses and overhead
+
+Go reduces collection-related latency; it does not eliminate pauses or guarantee faster program completion. Background marking competes with application goroutines for CPU, pointer-write barriers add bookkeeping, and allocation assists require allocating goroutines to help when collection needs more progress. Global phase transitions and individual stack scans can also delay application work. Go coordinates this work through its allocator, scheduler, compiler barriers and GC pacer; adding a worker to Zacscript does not reproduce that integration. See the [Go GC guide's latency discussion](https://go.dev/doc/gc-guide#Latency).
+
+Zacscript has two layers of memory management. Its collector removes references to logically dead language strings from the strong intern table. Go's collector subsequently reclaims the underlying Go objects when no Go references keep them reachable. Go cannot reclaim a string merely because the Zacscript program stopped using it while the intern table still retains it. Removing an entry does not guarantee immediate physical reclamation or an immediate RSS decrease.
+
+For a programmer, synchronous collection means the affected VM temporarily stops making progress and then resumes automatically; it is not a deadlock or a request for manual cleanup. Allocation can trigger collection while compiling string literals or while executing operations such as concatenation. Concurrent collection overlaps some cleanup with execution, but root snapshots, interner locks, allocation-debt waits and final compaction can still delay that VM.
+
+The goal is a measured reduction in collector-attributable delays at acceptable CPU, throughput and memory cost. It is not zero pauses, identical behavior to Go, or a general speedup from background execution alone.
+
 ## Decision
 
 Implement an internal, opt-in concurrent candidate for the current string-only heap. Keep synchronous collection as the default and the correctness and performance baseline. Introduce no syntax, CLI output, concurrent-use guarantee for a VM, or public GC tuning API.
@@ -130,6 +140,14 @@ Each CPU configuration recorded only 695 synchronous churn collections, 180 live
 This is a bounded screening evaluation, not a complete promotion-grade benchmark. Detailed phase attribution, exact high-water accounting, larger tail-event samples and separately measured compilation-heavy/error-heavy workloads remain necessary before a default change. No gates were relaxed after seeing the candidate. Given the measured regressions and absent pause benefit, further performance work is a separate decision; the implementation remains internal and disabled in the CLI.
 
 Commands, instrumented source copies, per-event nanosecond samples, all 120 per-run summaries and conformance records are attached to the [ADR artifact](https://ampcode.com/artifacts/concurrent-collector-adr-f0d10381-732e-4946-b380-edd53fa11fe2). Reproduce retained correctness checks with `go test ./... -count=1`, `go test -race ./... -count=1`, `go test -race -run '^(TestConcurrentGC|TestVMGC)' -count=20`, and `go vet ./...`. In either evaluation source directory, run `GOMAXPROCS=2 GOGC=100 GOMEMLIMIT=off go test -run '^TestEvaluateCollector$' -v -count=1`; set `GOMAXPROCS=1` for the single-CPU configuration. The optional `EVAL_RAW_DIR` must name an existing directory to retain raw events.
+
+### Interpret the later CLI progress measurements separately
+
+A later CLI experiment at [cca0850](https://github.com/tesssie/zacscript/commit/cca0850d6c3f085571d684a8d63d763e1dcdc9ca), documented with replayable evidence in the ADR artifact, measured intervals between successive print-operation timestamps during execution, after setup. It did not measure compilation time or isolate time spent inside Zacscript's collector. Each interval includes useful program work, preceding output, Zacscript collection or synchronization, Go GC effects and OS scheduling.
+
+In the two-CPU live-root workload, the largest observed interval across five runs per mode was 26.271 ms synchronously versus 4.844 ms concurrently. Those maxima are observations, not guarantees or attributed GC-pause durations. The median per-run p99 interval worsened from 0.560 to 0.623 ms, while separate runs without per-print timestamps took 12.4% longer and used 25.7% more CPU. These are a different experiment from the initial evaluation above and do not replace its results or establish that Go avoids the observed delays.
+
+Before promotion, correlate VM progress with Zacscript collection phases and waits, Go execution traces, and available scheduling evidence. Report unresolved attribution explicitly, avoid double-counting overlapping intervals, and validate peak-memory measurements independently. The later experiment rejected its process high-water RSS comparison because parent memory contaminated it across exec; endpoint Go-heap readings are not peak memory either. Improve copying or synchronization only where profiles support it, then repeat the frozen acceptance evaluation. A smaller single maximum is insufficient to enable the candidate, and the existing gates remain unchanged.
 
 ## Alternatives and consequences
 
