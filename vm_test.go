@@ -18,6 +18,18 @@ func TestVMClassPropertyConstantWidths(t *testing.T) {
 	}
 }
 
+func TestVMFunctionConstantWidths(t *testing.T) {
+	for _, padding := range []int{255, 256, 0x010203} {
+		t.Run(fmt.Sprint(padding), func(t *testing.T) {
+			var vm VM
+			source := strings.Repeat("0;", padding) + `fun answer() { return 42; } var result = answer();`
+			if vm.Interpret(source) != InterpretOK || vm.globals.bindings[vm.globals.ids["result"]].value != NumberValue(42) {
+				t.Fatal("function constant decoded the wrong index")
+			}
+		})
+	}
+}
+
 func TestVMCollectsDiscardedStrings(t *testing.T) {
 	var vm VM
 	if vm.Interpret(`{ var s = ""; for (var i = 0; i < 4000; i = i + 1) s = s + "x"; }`) != InterpretOK {
@@ -131,6 +143,50 @@ func TestVMInterpretChunkReuse(t *testing.T) {
 	}
 	if got := vm.InterpretChunk(&valid); got != InterpretOK {
 		t.Fatalf("interpretation after failure = %v, want success", got)
+	}
+}
+
+func TestVMFunctionChunks(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		body []byte
+		want InterpretResult
+	}{
+		{"return argument", []byte{OpGetLocal, 1, OpReturn}, InterpretOK},
+		{"missing return value", []byte{OpReturn}, InterpretRuntimeError},
+		{"cannot pop a parameter", []byte{OpPop, OpNil, OpReturn}, InterpretRuntimeError},
+		{"cannot use caller values as operands", []byte{OpAdd, OpReturn}, InterpretRuntimeError},
+		{"cannot halt the caller", []byte{OpHalt}, InterpretRuntimeError},
+		{"cannot access beyond local frame", []byte{OpGetLocal, 2, OpReturn}, InterpretRuntimeError},
+		{"truncated local operand", []byte{OpGetLocalLong, 0}, InterpretRuntimeError},
+		{"cannot remove caller handler", []byte{OpEndTry, OpNil, OpReturn}, InterpretRuntimeError},
+		{"missing function terminator", []byte{OpNil}, InterpretRuntimeError},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			function := &ObjFunction{arity: 1, name: StringValue("foreign").object}
+			for _, opcode := range test.body {
+				function.chunk.Write(opcode, 9)
+			}
+			var script Chunk
+			script.WriteConstant(NumberValue(99), 1) // A caller-owned temporary must survive.
+			script.WriteConstant(Value{kind: functionKind, function: function}, 1)
+			script.WriteConstant(NumberValue(7), 1)
+			script.Write(OpCall, 1)
+			script.Write(1, 1)
+			script.Write(OpHalt, 1)
+			for _, trace := range []bool{false, true} {
+				vm := VM{TraceExecution: trace}
+				if got := vm.InterpretChunk(&script); got != test.want {
+					t.Fatalf("trace=%t: result=%v, want %v", trace, got, test.want)
+				}
+				if test.want == InterpretOK && (len(vm.Stack) != 2 || vm.Stack[0] != NumberValue(99) || vm.Stack[1] != NumberValue(7)) {
+					t.Fatal("return corrupted the caller temporary or argument result")
+				}
+				if vm.Interpret(`var recovered = 42;`) != InterpretOK || vm.globals.bindings[vm.globals.ids["recovered"]].value != NumberValue(42) {
+					t.Fatal("VM could not be reused after function execution")
+				}
+			}
+		})
 	}
 }
 

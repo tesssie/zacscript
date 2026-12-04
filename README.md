@@ -1,4 +1,10 @@
-# Zacscript: Chapter 14, step 1
+# Zacscript
+
+The current interpreter supports user-defined functions, calls, recursion and return statements. See [Calls and functions](docs/functions.md) for examples, limits, GC integration and the remaining closure/method boundaries. Run a script with `go run . path/to/script.zac`, or use `go run .` for the line-oriented REPL.
+
+## Historical notes: Chapter 14, step 1
+
+The rest of this page preserves the original Chapter 14 learning checkpoint; its descriptions of unimplemented features refer to that checkpoint, not the current interpreter.
 
 We now hand-build and disassemble short and long constant instructions, including their values and source lines, and index consecutive same-line ranges by their starting byte offsets. We do not execute instructions yet.
 Follow [Crafting Interpreters, Chapter 14](https://craftinginterpreters.com/chunks-of-bytecode.html), through section 14.6.1 and challenges 1–2, alongside this small Go adaptation. No Part II implementation is required.

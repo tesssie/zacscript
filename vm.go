@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // InterpretResult describes the outcome of interpreting a chunk, not an OS exit code.
@@ -12,6 +13,10 @@ type InterpretResult int
 const InterpretOK InterpretResult = 0
 const InterpretCompileError InterpretResult = 1
 const InterpretRuntimeError InterpretResult = 2
+
+const maxCallFrames = 64
+
+var clockStart = time.Now()
 
 // VM holds the state needed to execute a chunk of bytecode.
 type VM struct {
@@ -23,6 +28,7 @@ type VM struct {
 	strings        Table
 	globals        globalTable
 	handlers       []errorHandler
+	frames         []callFrame
 	compiling      *Chunk
 	stringBytes    uint64 // Estimated managed object and payload bytes, not Go heap usage.
 	nextGC         uint64
@@ -35,6 +41,18 @@ type VM struct {
 type errorHandler struct {
 	target   int
 	stackTop int
+	frames   int
+}
+
+// VM.Chunk and VM.IP cache the active frame's instruction stream. A caller's
+// IP is saved here before entering a callee. Indices survive stack growth.
+type callFrame struct {
+	function          *ObjFunction // nil for the script/legacy chunk frame.
+	chunk             *Chunk
+	ip                int
+	base              int
+	handlerBase       int
+	constantsInterned bool
 }
 
 type globalBinding struct {
@@ -68,8 +86,11 @@ func (g *globalTable) intern(name string) (int, bool) {
 	case "hasField":
 		binding.value = Value{kind: nativeKind, native: hasFieldNative}
 		binding.defined = true
-	case "deleteField":
-		binding.value = Value{kind: nativeKind, native: deleteFieldNative}
+	case "delete":
+		binding.value = Value{kind: nativeKind, native: deleteNative}
+		binding.defined = true
+	case "clock":
+		binding.value = Value{kind: nativeKind, native: clockNative}
 		binding.defined = true
 	}
 	g.bindings = append(g.bindings, binding)
@@ -110,7 +131,12 @@ func (vm *VM) interpretChunk(chunk *Chunk, constantsInterned bool) InterpretResu
 	vm.IP = 0
 	vm.truncateStack(0)
 	vm.handlers = vm.handlers[:0]
-	return vm.run(constantsInterned)
+	vm.frames = append(vm.frames[:0], callFrame{chunk: chunk, constantsInterned: constantsInterned})
+	defer func() {
+		clear(vm.frames)
+		vm.frames = vm.frames[:0]
+	}()
+	return vm.run()
 }
 
 func (vm *VM) truncateStack(top int) {
@@ -133,8 +159,14 @@ func (vm *VM) pop() Value {
 	return value
 }
 
-func (vm *VM) run(constantsInterned bool) InterpretResult {
+func (vm *VM) run() InterpretResult {
 	for vm.IP < len(vm.Chunk.Code) {
+		frame := &vm.frames[len(vm.frames)-1]
+		floor := frame.base
+		if frame.function != nil {
+			floor += frame.function.arity + 1 // Protect the callee and parameters.
+		}
+		available := vm.StackTop - floor
 		if vm.TraceExecution {
 			fmt.Print("stack:")
 			for i := 0; i < vm.StackTop; i++ {
@@ -162,7 +194,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			}
 			vm.IP += operandBytes
 			constant := vm.Chunk.Constants.Values[index]
-			if !constantsInterned && constant.kind == stringKind {
+			if !frame.constantsInterned && constant.kind == stringKind {
 				constant = vm.intern(constant.object.text, false)
 			}
 			vm.push(constant)
@@ -180,13 +212,13 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			if name.kind != stringKind || name.object == nil {
 				return InterpretRuntimeError
 			}
-			if !constantsInterned {
+			if !frame.constantsInterned {
 				name = vm.intern(name.object.text, false)
 			}
 			vm.push(ClassValue(name.object))
 		case OpCall:
 			count, ok := vm.Chunk.readOperand(vm.IP, 1)
-			if !ok || vm.StackTop < count+1 {
+			if !ok || available < count+1 {
 				return InterpretRuntimeError
 			}
 			vm.IP++
@@ -194,6 +226,26 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			callee := vm.Stack[slot]
 			var result Value
 			switch callee.kind {
+			case functionKind:
+				function := callee.function
+				if function == nil || function.arity < 0 || function.arity > 255 {
+					return InterpretRuntimeError
+				}
+				if count != function.arity {
+					errorMessage = fmt.Sprintf("Expected %d arguments but got %d.", function.arity, count)
+					break
+				}
+				if len(vm.frames) == maxCallFrames {
+					errorMessage = "Stack overflow."
+					break
+				}
+				frame.ip = vm.IP
+				vm.frames = append(vm.frames, callFrame{
+					function: function, chunk: &function.chunk, base: slot,
+					handlerBase: len(vm.handlers), constantsInterned: function.chunk.globals == &vm.globals,
+				})
+				vm.Chunk, vm.IP = &function.chunk, 0
+				continue
 			case classKind:
 				if count != 0 {
 					errorMessage = fmt.Sprintf("Expected 0 arguments but got %d.", count)
@@ -201,7 +253,15 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				}
 				result = Value{kind: instanceKind, instance: &ObjInstance{class: callee.class}}
 			case nativeKind:
-				if callee.native != hasFieldNative && callee.native != deleteFieldNative {
+				if callee.native == clockNative {
+					if count != 0 {
+						errorMessage = fmt.Sprintf("Expected 0 arguments but got %d.", count)
+					} else {
+						result = NumberValue(time.Since(clockStart).Seconds())
+					}
+					break
+				}
+				if callee.native != hasFieldNative && callee.native != deleteNative {
 					return InterpretRuntimeError
 				}
 				if count != 2 {
@@ -241,7 +301,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			if indexed {
 				operands++
 			}
-			if vm.StackTop < operands {
+			if available < operands {
 				return InterpretRuntimeError
 			}
 			slot := vm.StackTop - operands
@@ -263,7 +323,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				if name.kind != stringKind || name.object == nil {
 					return InterpretRuntimeError
 				}
-				if !constantsInterned {
+				if !frame.constantsInterned {
 					name = vm.intern(name.object.text, false)
 				}
 			}
@@ -311,7 +371,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			if instruction == OpGetGlobal {
 				vm.push(binding.value)
 			} else {
-				if vm.StackTop == 0 {
+				if available == 0 {
 					return InterpretRuntimeError
 				}
 				if instruction == OpDefineGlobal {
@@ -327,6 +387,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				operandBytes = 3
 			}
 			slot, ok := vm.Chunk.readOperand(vm.IP, operandBytes)
+			slot += frame.base
 			if !ok || slot >= vm.StackTop {
 				return InterpretRuntimeError
 			}
@@ -334,15 +395,18 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			if instruction == OpGetLocal || instruction == OpGetLocalLong {
 				vm.push(vm.Stack[slot])
 			} else {
+				if available == 0 {
+					return InterpretRuntimeError
+				}
 				vm.Stack[slot] = vm.Stack[vm.StackTop-1]
 			}
 		case OpDup:
-			if vm.StackTop == 0 {
+			if available == 0 {
 				return InterpretRuntimeError
 			}
 			vm.push(vm.Stack[vm.StackTop-1])
 		case OpEndTry:
-			if len(vm.handlers) == 0 {
+			if len(vm.handlers) == frame.handlerBase {
 				return InterpretRuntimeError
 			}
 			vm.handlers = vm.handlers[:len(vm.handlers)-1]
@@ -363,11 +427,11 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				return InterpretRuntimeError
 			}
 			if instruction == OpTry {
-				vm.handlers = append(vm.handlers, errorHandler{target: vm.IP + distance, stackTop: vm.StackTop})
+				vm.handlers = append(vm.handlers, errorHandler{target: vm.IP + distance, stackTop: vm.StackTop, frames: len(vm.frames)})
 				continue
 			}
 			if instruction == OpJumpIfFalse {
-				if vm.StackTop == 0 {
+				if available == 0 {
 					return InterpretRuntimeError
 				}
 				if !vm.Stack[vm.StackTop-1].isFalsey() {
@@ -382,7 +446,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				vm.push(BoolValue(instruction == OpTrue))
 			}
 		case OpNegate, OpNot:
-			if vm.StackTop < 1 {
+			if available < 1 {
 				return InterpretRuntimeError
 			}
 			operand := vm.pop()
@@ -396,7 +460,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				vm.push(NumberValue(-operand.number))
 			}
 		case OpEqual, OpNotEqual:
-			if vm.StackTop < 2 {
+			if available < 2 {
 				return InterpretRuntimeError
 			}
 			right := vm.pop()
@@ -407,7 +471,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 			}
 			vm.push(BoolValue(equal))
 		case OpAdd, OpSubtract, OpMultiply, OpDivide, OpLess, OpGreater, OpLessEqual, OpGreaterEqual:
-			if vm.StackTop < 2 {
+			if available < 2 {
 				return InterpretRuntimeError
 			}
 			// Keep both operands rooted while concatenation can collect.
@@ -449,8 +513,19 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				vm.push(BoolValue(a >= b))
 			}
 		case OpPop, OpPrint, OpReturn:
-			if vm.StackTop < 1 {
+			if available < 1 {
 				return InterpretRuntimeError
+			}
+			if instruction == OpReturn && frame.function != nil {
+				value := vm.pop()
+				vm.handlers = vm.handlers[:frame.handlerBase]
+				vm.truncateStack(frame.base)
+				vm.frames[len(vm.frames)-1] = callFrame{}
+				vm.frames = vm.frames[:len(vm.frames)-1]
+				caller := vm.frames[len(vm.frames)-1]
+				vm.Chunk, vm.IP = caller.chunk, caller.ip
+				vm.push(value)
+				continue
 			}
 			if instruction == OpReturn && len(vm.handlers) != 0 {
 				return InterpretRuntimeError
@@ -464,7 +539,7 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				return InterpretOK
 			}
 		case OpHalt:
-			if len(vm.handlers) != 0 {
+			if frame.function != nil || len(vm.handlers) != 0 {
 				return InterpretRuntimeError
 			}
 			return InterpretOK
@@ -481,15 +556,33 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 func (vm *VM) handleRuntimeError(message string) bool {
 	if last := len(vm.handlers) - 1; last >= 0 {
 		handler := vm.handlers[last]
-		if handler.stackTop > vm.StackTop {
+		if handler.stackTop > vm.StackTop || handler.frames < 1 || handler.frames > len(vm.frames) {
 			return false
 		}
 		vm.handlers = vm.handlers[:last]
+		clear(vm.frames[handler.frames:])
+		vm.frames = vm.frames[:handler.frames]
 		vm.truncateStack(handler.stackTop)
+		vm.Chunk = vm.frames[len(vm.frames)-1].chunk
 		vm.IP = handler.target
 		return true
 	}
 	line, _ := vm.Chunk.GetLine(vm.IP - 1)
 	fmt.Fprintf(os.Stderr, "[line %d] Runtime error: %s\n", line, message)
+	if len(vm.frames) > 1 {
+		for i := len(vm.frames) - 1; i >= 0; i-- {
+			frame := vm.frames[i]
+			ip := frame.ip
+			if i == len(vm.frames)-1 {
+				ip = vm.IP
+			}
+			line, _ := frame.chunk.GetLine(ip - 1)
+			if frame.function == nil || frame.function.name == nil {
+				fmt.Fprintf(os.Stderr, "[line %d] in script\n", line)
+			} else {
+				fmt.Fprintf(os.Stderr, "[line %d] in %s()\n", line, frame.function.name.text)
+			}
+		}
+	}
 	return false
 }

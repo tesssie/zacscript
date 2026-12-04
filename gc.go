@@ -43,22 +43,31 @@ func (vm *VM) markValue(value Value) {
 // visitRoots traverses the reachable object graph only on the VM thread,
 // including while compiling. The concurrent worker receives string pointers,
 // never mutable instances or their field tables. Its snapshot cost therefore
-// includes this traversal. Go reclaims classes, instances and field storage.
+// includes this traversal. Go reclaims functions, chunks, classes and instances.
 func (vm *VM) visitRoots(visit func(Value)) {
-	var pending []*ObjInstance
-	var seen map[*ObjInstance]bool
+	var pending []Value
+	var seenInstances map[*ObjInstance]bool
+	var seenFunctions map[*ObjFunction]bool
 	visitRoot := func(value Value) {
 		visit(value)
 		switch value.kind {
 		case classKind:
 			visit(internedStringValue(value.class.name))
 		case instanceKind:
-			if seen == nil {
-				seen = make(map[*ObjInstance]bool)
+			if seenInstances == nil {
+				seenInstances = make(map[*ObjInstance]bool)
 			}
-			if !seen[value.instance] {
-				seen[value.instance] = true
-				pending = append(pending, value.instance)
+			if !seenInstances[value.instance] {
+				seenInstances[value.instance] = true
+				pending = append(pending, value)
+			}
+		case functionKind:
+			if seenFunctions == nil {
+				seenFunctions = make(map[*ObjFunction]bool)
+			}
+			if value.function != nil && !seenFunctions[value.function] {
+				seenFunctions[value.function] = true
+				pending = append(pending, value)
 			}
 		}
 	}
@@ -77,12 +86,32 @@ func (vm *VM) visitRoots(visit func(Value)) {
 			}
 		}
 	}
+	for _, frame := range vm.frames {
+		if frame.function != nil {
+			visitRoot(Value{kind: functionKind, function: frame.function})
+		} else {
+			for _, value := range frame.chunk.Constants.Values {
+				visitRoot(value)
+			}
+		}
+	}
 	// Use a worklist rather than recursion: user graphs may be deep or cyclic.
 	for len(pending) > 0 {
 		last := len(pending) - 1
-		instance := pending[last]
-		pending[last] = nil
+		value := pending[last]
+		pending[last] = Value{}
 		pending = pending[:last]
+		if value.kind == functionKind {
+			function := value.function
+			if function.name != nil {
+				visit(internedStringValue(function.name))
+			}
+			for _, constant := range function.chunk.Constants.Values {
+				visitRoot(constant)
+			}
+			continue
+		}
+		instance := value.instance
 		visit(internedStringValue(instance.class.name))
 		for _, entry := range instance.fields.entries {
 			if entry.state == bucketOccupied {

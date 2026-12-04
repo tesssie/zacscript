@@ -23,20 +23,28 @@ const (
 )
 
 type parser struct {
+	*functionCompiler
 	scanner          Scanner
 	current          Token
 	previous         Token
-	chunk            *Chunk
 	vm               *VM
 	lint             *globalLint
-	locals           []local
-	scopeDepth       int
-	loop             *jumpTarget
-	rescue           *jumpTarget
-	handlerDepth     int
 	hadError         bool
 	panicMode        bool
 	firstConditional Token
+}
+
+// Function-local state must not leak across nested declarations. Scanner and
+// diagnostic state remain shared by the parser for the whole source file.
+type functionCompiler struct {
+	enclosing    *functionCompiler
+	function     *ObjFunction
+	chunk        *Chunk
+	locals       []local
+	scopeDepth   int
+	loop         *jumpTarget
+	rescue       *jumpTarget
+	handlerDepth int
 }
 
 type jumpTarget struct {
@@ -96,7 +104,7 @@ func ruleFor(kind TokenType) parseRule {
 func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	vm.compiling = chunk
 	defer func() { vm.compiling = nil }()
-	p := parser{scanner: NewScanner(source), chunk: chunk, vm: vm, lint: lint}
+	p := parser{functionCompiler: &functionCompiler{chunk: chunk}, scanner: NewScanner(source), vm: vm, lint: lint}
 	p.advance()
 	if p.current.Type == TokenEOF {
 		p.advance()
@@ -104,7 +112,7 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	}
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
@@ -134,7 +142,9 @@ func (p *parser) finish(opcode byte) bool {
 }
 
 func (p *parser) declaration() {
-	if p.match(TokenClass) {
+	if p.match(TokenFun) {
+		p.funDeclaration()
+	} else if p.match(TokenClass) {
 		p.classDeclaration()
 	} else if p.match(TokenVar) {
 		p.varDeclaration()
@@ -142,6 +152,83 @@ func (p *parser) declaration() {
 		p.statement()
 	}
 	p.synchronize()
+}
+
+func (p *parser) funDeclaration() {
+	p.consume(TokenIdentifier, "Expect function name.")
+	if p.panicMode {
+		return
+	}
+	name := p.previous
+	if p.scopeDepth > 0 {
+		if !p.declareLocal(name) {
+			return
+		}
+		p.locals[len(p.locals)-1].initialized = true
+	}
+	p.functionBody(name)
+	if !p.panicMode {
+		p.defineVariable(name)
+	}
+}
+
+func (p *parser) functionBody(name Token) {
+	function := &ObjFunction{chunk: Chunk{globals: &p.vm.globals}}
+	// Publish the function in its enclosing chunk before allocating its name
+	// or body strings, so stress GC sees the entire compiler chain.
+	if err := p.chunk.WriteConstant(Value{kind: functionKind, function: function}, name.Line); err != nil {
+		p.errorAt(name, err.Error())
+		return
+	}
+	function.name = p.vm.intern(name.Lexeme, true).object
+	enclosing := p.functionCompiler
+	p.functionCompiler = &functionCompiler{
+		enclosing: enclosing, function: function, chunk: &function.chunk,
+		scopeDepth: 1, locals: []local{{initialized: true}}, // Slot zero holds the callee.
+	}
+	defer func() { p.functionCompiler = enclosing }()
+	p.consume(TokenLeftParen, "Expect '(' after function name.")
+	if p.current.Type != TokenRightParen {
+		for !p.panicMode {
+			if function.arity == 255 {
+				p.errorAt(p.current, "Cannot have more than 255 parameters.")
+				break
+			}
+			p.consume(TokenIdentifier, "Expect parameter name.")
+			if p.panicMode || !p.declareLocal(p.previous) {
+				break
+			}
+			function.arity++
+			p.defineVariable(p.previous)
+			if !p.match(TokenComma) {
+				break
+			}
+		}
+	}
+	p.consume(TokenRightParen, "Expect ')' after parameters.")
+	p.consume(TokenLeftBrace, "Expect '{' before function body.")
+	if !p.panicMode {
+		p.blockContents()
+	}
+	p.chunk.Write(OpNil, p.previous.Line)
+	p.chunk.Write(OpReturn, p.previous.Line)
+}
+
+func (p *parser) returnStatement() {
+	keyword := p.previous
+	if p.function == nil {
+		p.errorAt(keyword, "Cannot return from top-level code.")
+		return
+	}
+	if p.match(TokenSemicolon) {
+		p.chunk.Write(OpNil, keyword.Line)
+	} else {
+		p.parsePrecedence(precAssignment)
+		p.consume(TokenSemicolon, "Expect ';' after return value.")
+	}
+	if !p.panicMode {
+		p.chunk.Write(OpReturn, keyword.Line)
+	}
 }
 
 func (p *parser) varDeclaration() {
@@ -242,6 +329,10 @@ func (p *parser) synchronize() {
 
 func (p *parser) statement() {
 	switch p.current.Type {
+	case TokenReturn:
+		p.advance()
+		p.returnStatement()
+		return
 	case TokenWhile:
 		p.advance()
 		p.whileStatement()
@@ -543,11 +634,15 @@ func (p *parser) patchJump(operand int, keyword Token) {
 func (p *parser) block() {
 	p.scopeDepth++
 	firstLocal := len(p.locals)
+	p.blockContents()
+	p.endScope(firstLocal)
+}
+
+func (p *parser) blockContents() {
 	for p.current.Type != TokenRightBrace && p.current.Type != TokenEOF {
 		p.declaration()
 	}
 	p.consume(TokenRightBrace, "Expect '}' after block.")
-	p.endScope(firstLocal)
 }
 
 func (p *parser) endScope(firstLocal int) {
@@ -611,7 +706,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	}
 	// Leave statement boundaries for synchronization.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenFun, TokenReturn, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 		p.errorAt(p.current, "Expect expression.")
 		return
 	}
@@ -690,6 +785,16 @@ func (p *parser) resolveLocal(name Token) int {
 				p.errorAt(name, "Cannot access a local variable in its own initializer.")
 			}
 			return i
+		}
+	}
+	// Upvalues belong to Chapter 25. Do not silently bind an enclosing local
+	// to a same-named global while closures are unavailable.
+	for enclosing := p.enclosing; enclosing != nil; enclosing = enclosing.enclosing {
+		for _, local := range enclosing.locals {
+			if local.name == name.Lexeme {
+				p.errorAt(name, "Cannot capture an enclosing local variable before closures are supported.")
+				return -1
+			}
 		}
 	}
 	return -1

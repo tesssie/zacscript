@@ -20,6 +20,82 @@ func withCollectors(t *testing.T, check func(*testing.T, *VM)) {
 	}
 }
 
+func TestVMGCFunctions(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		if vm.Interpret(`
+			class Box {}
+			var box = Box();
+			fun maker() {
+				fun saved() { return "kept" + "Value"; }
+				return saved;
+			}
+			box.fn = maker();
+			maker = nil;
+			Box = nil;
+		`) != InterpretOK {
+			t.Fatal("could not compile and return a nested function under stress GC")
+		}
+		vm.waitForGC()
+		canonical := make(map[string]Value)
+		for _, text := range []string{"saved", "kept", "Value"} {
+			entry := vm.strings.lookup(StringValue(text), hashString(text))
+			if entry == nil {
+				t.Fatalf("compiling or calling lost function string %q", text)
+			}
+			canonical[text] = entry.key
+		}
+		if vm.Interpret("") != InterpretOK {
+			t.Fatal("could not release the script's constants")
+		}
+		for range 2 {
+			vm.collectGarbage()
+			for text, value := range canonical {
+				entry := vm.strings.lookup(value, value.object.hash)
+				if entry == nil || entry.key != value {
+					t.Fatalf("field-rooted function lost name or constant %q", text)
+				}
+			}
+		}
+		if vm.Interpret(`var result = box.fn() == ("keptV" + "alue");`) != InterpretOK ||
+			vm.globals.bindings[vm.globals.ids["result"]].value != BoolValue(true) {
+			t.Fatal("function did not survive across submissions and collections")
+		}
+		if vm.Interpret(`box = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("could not release the field-rooted function")
+		}
+		vm.collectGarbage()
+		if vm.strings.count != 0 {
+			t.Fatal("unreachable functions retained names or constants")
+		}
+	})
+}
+
+func TestVMGCFunctionFrames(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		if vm.Interpret(`
+			fun child(value) {
+				var garbage = "gar" + "bage";
+				return value == ("argu" + "ment");
+			}
+			fun caller() {
+				caller = nil;
+				return child("arg" + "ument") and "future" == ("fu" + "ture");
+			}
+			var result = caller();
+			var script = "after" == ("af" + "ter");
+		`) != InterpretOK {
+			t.Fatal("could not run function-frame GC workload")
+		}
+		for _, name := range []string{"result", "script"} {
+			if vm.globals.bindings[vm.globals.ids[name]].value != BoolValue(true) {
+				t.Fatalf("collection lost an argument, suspended caller, or script constant: %s", name)
+			}
+		}
+	})
+}
+
 func TestVMGCClassNames(t *testing.T) {
 	for _, root := range []string{"stack", "global", "constant", "compiling"} {
 		t.Run(root, func(t *testing.T) {
@@ -78,7 +154,7 @@ func TestVMGCInstanceGraphs(t *testing.T) {
 			head.self = head;
 			head["dynamic" + "Key"] = "kept" + "Value";
 			head.removed = "discard" + "Value";
-			deleteField(head, "removed");
+			delete(head, "removed");
 			for (var i = 0; i < 4096; i = i + 1) {
 				var node = Node();
 				node.previous = head;
@@ -191,6 +267,7 @@ func TestVMGCReleasesExitedScopes(t *testing.T) {
 		want         InterpretResult
 	}{
 		{"block", `{ var dead = "dis" + "card"; }`, InterpretOK},
+		{"function return", `fun gone() { var dead = "dis" + "card"; return; } gone(); gone = nil;`, InterpretOK},
 		{"next", `for (var i = 0; i < 3; i = i + 1) { var dead = "dis" + "card"; next; }`, InterpretOK},
 		{"rescue", `begin { var dead = "dis" + "card"; nil + true; } rescue {}`, InterpretOK},
 		{"retry", `var attempted = false;

@@ -12,13 +12,15 @@ const (
 	classKind    valueKind = 4
 	instanceKind valueKind = 5
 	nativeKind   valueKind = 6
+	functionKind valueKind = 7
 )
 
 type nativeFunction uint8
 
 const (
-	hasFieldNative    nativeFunction = 0
-	deleteFieldNative nativeFunction = 1
+	hasFieldNative nativeFunction = 0
+	deleteNative   nativeFunction = 1
+	clockNative    nativeFunction = 2
 )
 
 // Value carries the runtime type alongside its data. The zero value is nil.
@@ -26,10 +28,19 @@ type Value struct {
 	object   *ObjString
 	class    *ObjClass
 	instance *ObjInstance
+	function *ObjFunction
 	number   float64
 	kind     valueKind
 	boolean  bool
 	native   nativeFunction
+}
+
+// Each function owns its bytecode. Go reclaims the object and chunk;
+// Zacscript traces the name and constants for its string collector.
+type ObjFunction struct {
+	arity int
+	chunk Chunk
+	name  *ObjString
 }
 
 // ObjClass has only an immutable name until methods are introduced.
@@ -92,6 +103,12 @@ func PrintValue(value Value) {
 		fmt.Print(value.class.name.text)
 	case instanceKind:
 		fmt.Print(value.instance.class.name.text, " instance")
+	case functionKind:
+		if value.function == nil || value.function.name == nil {
+			fmt.Print("<script>")
+		} else {
+			fmt.Printf("<fn %s>", value.function.name.text)
+		}
 	case nativeKind:
 		fmt.Print("<native fn>")
 	}

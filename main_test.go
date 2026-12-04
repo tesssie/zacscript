@@ -48,6 +48,18 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(typo, []byte("var ooops;\nprint oops;\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	functions := filepath.Join(dir, "functions.zac")
+	if err := os.WriteFile(functions, []byte("fun fib(n) { if (n < 2) return n; return fib(n - 2) + fib(n - 1); }\nprint fib(10);\nprint clock() >= 0;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	functionError := filepath.Join(dir, "function-error.zac")
+	if err := os.WriteFile(functionError, []byte("fun outer() { inner(); }\nfun inner() {\n  return nil + 1;\n}\nouter();\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invalidReturn := filepath.Join(dir, "invalid-return.zac")
+	if err := os.WriteFile(invalidReturn, []byte("return 42;"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	const traceOutput = "" +
 		"stack:\n0000    1 OP_CONSTANT         0 '2'\n" +
 		"stack: [ 2 ]\n0002    2 OP_RETURN\n2\n"
@@ -62,6 +74,16 @@ func TestCLI(t *testing.T) {
 		fmt.Fprintf(&manyLocals, "var v%d = %d; ", i, i)
 	}
 	manyLocals.WriteString("print v255 = v256 + 1; print v256 = v255 + 1; print v256; } { var v0 = 42; print v0; }\n")
+	var wideFunction strings.Builder
+	wideFunction.WriteString("fun wide(a, b) { ")
+	for i := range 257 {
+		fmt.Fprintf(&wideFunction, "var v%d = %d; ", i, i)
+	}
+	wideFunction.WriteString("v255 = v256 + 1; return a * 1000 + b * 100 + v255 + v256; } print 10 + wide(2, 3);\n")
+	parameters, arguments := make([]string, 256), make([]string, 256)
+	for i := range parameters {
+		parameters[i], arguments[i] = fmt.Sprintf("p%d", i), fmt.Sprint(i+1)
+	}
 	for _, test := range []struct {
 		name       string
 		args       []string
@@ -95,12 +117,38 @@ func TestCLI(t *testing.T) {
 		{"comparison type error", nil, "false < 1\n", 0, "> > \n", "[line 1] Runtime error: Operands must be numbers.\n"},
 		{"inequality uses a single instruction", []string{"-trace"}, "2 != 3\n", 0, "> " + notEqualTrace + "> \n", ""},
 		{"strings and concatenation", nil, "\"hi\" + \"!\"\n\"\" + \"café\"\n", 0, "> hi!\n> café\n> \n", ""},
+		{"functions in scripts", []string{functions}, "", 0, "55\ntrue\n", ""},
+		{"function errors include the call stack", []string{functionError}, "", 70, "", "[line 3] Runtime error: Operands must be two numbers or two strings.\n[line 3] in inner()\n[line 1] in outer()\n[line 5] in script\n"},
+		{"top-level return fails compilation", []string{invalidReturn}, "", 65, "", "Error at 'return': Cannot return from top-level code."},
+		{"functions return values without printing them implicitly", nil, "fun subtract(a, b) { var result = a - b; return result; } print 100 + subtract(9, 2) * 3; print subtract; var alias = subtract; print alias(3, 10); subtract(1, 2);\n", 0, "> 121\n<fn subtract>\n-7\n> \n", ""},
+		{"bare and implicit returns produce nil", nil, "fun bare() { return; print 99; } fun empty() {} print bare(); print empty();\n", 0, "> nil\nnil\n> \n", ""},
+		{"functions persist across REPL submissions and survive errors", nil, "fun double(n) { return n * 2; }\ndouble(4)\ndouble()\ndouble(5)\n", 0, "> > 8\n> > 10\n> \n", "Runtime error: Expected 1 arguments but got 0."},
+		{"mutual recursion and separate call-local storage", nil, "fun even(n) { if (n == 0) return true; return odd(n - 1); } fun odd(n) { if (n == 0) return false; return even(n - 1); } print even(7); fun pair(a, b) { return a * 10 + b; } fun first() { var a = pair(2, 3); var b = pair(4, 5); return a * 100 + b; } print first();\n", 0, "> false\n2345\n> \n", ""},
+		{"first-class functions in returns, arguments and fields", nil, "fun make() { fun inner(x) { return x + 1; } return inner; } fun apply(f, x) { return f(x); } print make()(4); class Box {} var b = Box(); b.fn = make(); print apply(b.fn, 8); print b.fn == b.fn; print b.fn == make;\n", 0, "> 5\n9\ntrue\nfalse\n> \n", ""},
+		{"function arguments evaluate left to right before arity checks", nil, "var n = 0; fun pair(a, b) { return a * 10 + b; } print pair(n = n + 1, n = n + 1); begin { pair(n = 7); } rescue { print n; }\n", 0, "> 12\n7\n> \n", ""},
+		{"function return unwinds scopes and protected regions", nil, "fun early(n) { begin { for (var i = 0; i < 3; i = i + 1) { switch (i) { case 1: { var x = n + i; return x; } } } } rescue { return 99; } } print early(5); begin { nil + 1; } rescue { print 7; }\n", 0, "> 6\n7\n> \n", ""},
+		{"rescue unwinds failed callees and preserves caller locals", nil, "fun fail() { return nil + 1; } fun outer() { var kept = 7; begin { fail(); } rescue { return kept; } } print outer(); begin { fail(); } rescue { print 8; } print outer();\n", 0, "> 7\n8\n7\n> \n", ""},
+		{"retry reinstalls handlers across function calls", nil, "var attempts = 0; fun work() { attempts = attempts + 1; if (attempts < 3) return nil + 1; return 9; } fun wrapper() { begin { return work(); } rescue { retry; } } print wrapper(); print attempts;\n", 0, "> 9\n3\n> \n", ""},
+		{"recursive overflow is recoverable", nil, "fun recurse() { recurse(); } begin { recurse(); } rescue { print \"caught\"; } print 4;\n", 0, "> caught\n4\n> \n", ""},
+		{"unhandled recursive overflow survives in the REPL", nil, "fun recurse() { recurse(); } recurse();\nprint 4;\n", 0, "> > 4\n> \n", "Runtime error: Stack overflow."},
+		{"function-local slots use the caller-relative base", nil, wideFunction.String(), 0, "> 2823\n> \n", ""},
+		{"255 parameters and arguments", nil, "fun maximum(" + strings.Join(parameters[:255], ",") + ") { return p0 * 1000 + p254; } print maximum(" + strings.Join(arguments[:255], ",") + ");\n", 0, "> 1255\n> \n", ""},
+		{"256 parameters are rejected", nil, "fun excessive(" + strings.Join(parameters, ",") + ") {}\n", 0, "> > \n", "Cannot have more than 255 parameters."},
+		{"256 arguments are rejected", nil, "fun excessive() {} excessive(" + strings.Join(arguments, ",") + ");\n", 0, "> > \n", "Cannot have more than 255 arguments."},
+		{"clock is a first-class monotonic native", nil, "var now = clock; var start = now(); print now() >= start; { var clock = 7; print clock; } print clock;\n", 0, "> true\n7\n<native fn>\n> \n", ""},
+		{"clock validates arity", nil, "clock(1);\n", 0, "> > \n", "Runtime error: Expected 0 arguments but got 1."},
+		{"parameters and body locals share a scope", nil, "fun duplicate(a) { var a; }\n", 0, "> > \n", "Already a variable with this name in this scope."},
+		{"duplicate parameters", nil, "fun duplicate(a, a) {}\n", 0, "> > \n", "Already a variable with this name in this scope."},
+		{"nested functions cannot capture locals before closures", nil, "var captured = 99; fun outer() { var captured = 1; fun inner() { return captured; } }\n", 0, "> > \n", "Cannot capture an enclosing local variable before closures are supported."},
+		{"function cannot jump to an enclosing loop", nil, "while (false) { fun invalid() { next; } }\n", 0, "> > \n", "Cannot use 'next' outside a loop."},
+		{"function cannot retry an enclosing rescue", nil, "begin {} rescue { fun invalid() { retry; } }\n", 0, "> > \n", "Cannot use 'retry' outside a rescue block."},
+		{"return requires a semicolon", nil, "fun invalid() { return 1 }\n", 0, "> > \n", "Expect ';' after return value."},
 		{"classes, instances, aliasing and local class identity", nil, "class Pair {} print Pair; var p = Pair(); print p; var alias = p; alias.first = 3; p.second = 5; print p.first + p.second; print alias == p; print p == Pair(); var Original = Pair; { class Pair {} print Original == Pair; } print Original == Pair;\n", 0, "> Pair\nPair instance\n8\ntrue\nfalse\nfalse\ntrue\n> \n", ""},
 		{"property chaining, setter results and precedence", nil, "class Box {} var b = Box(); b.child = Box(); print b.first = b.second = 7; print b.first + b.second; b.child.value = 3; print -b.child.value * 2; print (b.child.value = 4) + 1;\n", 0, "> 7\n14\n-6\n5\n> \n", ""},
-		{"dynamic fields, existence and actual deletion", nil, "class Box {} var b = Box(); var n = 0; b[(n = n + 1) and \"slot\"] = 7; print n; print b[\"sl\" + \"ot\"]; var has = hasField; print has(b, \"slot\"); b.slot = nil; print has(b, \"slot\"); print deleteField(b, \"slot\"); print has(b, \"slot\"); print deleteField(b, \"slot\"); b[\"\"] = false; print b[\"\"]; b[\"class\"] = 9; print b[\"class\"];\n", 0, "> 1\n7\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\n9\n> \n", ""},
-		{"missing properties can be rescued and retried", nil, "class Box {} var b = Box(); begin { print b.answer; } rescue { b.answer = 42; retry; } print deleteField(b, \"answer\"); begin { print b[\"answer\"]; } rescue { print \"missing\"; }\n", 0, "> 42\ntrue\nmissing\n> \n", ""},
+		{"dynamic fields, existence and actual deletion", nil, "class Box {} var b = Box(); var n = 0; b[(n = n + 1) and \"slot\"] = 7; print n; print b[\"sl\" + \"ot\"]; var has = hasField; print has(b, \"slot\"); b.slot = nil; print has(b, \"slot\"); print delete(b, \"slot\"); print has(b, \"slot\"); print delete(b, \"slot\"); b[\"\"] = false; print b[\"\"]; b[\"class\"] = 9; print b[\"class\"];\n", 0, "> 1\n7\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\n9\n> \n", ""},
+		{"missing properties can be rescued and retried", nil, "class Box {} var b = Box(); begin { print b.answer; } rescue { b.answer = 42; retry; } print delete(b, \"answer\"); begin { print b[\"answer\"]; } rescue { print \"missing\"; }\n", 0, "> 42\ntrue\nmissing\n> \n", ""},
 		{"calls evaluate arguments before arity failure", nil, "class Box {} var n = 0; begin { Box(n = n + 1); } rescue { print n; } print Box();\n", 0, "> 1\nBox instance\n> \n", ""},
-		{"field helpers are ordinary shadowable values", nil, "var check = hasField; { var hasField = 7; print hasField; } class Box {} var b = Box(); b.check = check; print b.check(b, \"check\"); print deleteField == hasField;\n", 0, "> 7\ntrue\nfalse\n> \n", ""},
+		{"field helpers are ordinary shadowable values", nil, "var check = hasField; { var hasField = 7; print hasField; } class Box {} var b = Box(); b.check = check; print b.check(b, \"check\"); print delete == hasField;\n", 0, "> 7\ntrue\nfalse\n> \n", ""},
 		{"class constructor arity", nil, "class Box {} Box(1);\n", 0, "> > \n", "Runtime error: Expected 0 arguments but got 1."},
 		{"native helper arity", nil, "hasField(nil);\n", 0, "> > \n", "Runtime error: Expected 2 arguments but got 1."},
 		{"noncallable value", nil, "123();\n", 0, "> > \n", "Runtime error: Can only call functions and classes."},
@@ -108,7 +156,7 @@ func TestCLI(t *testing.T) {
 		{"property get rejects noninstances", nil, "print 123.field;\n", 0, "> > \n", "Runtime error: Only instances have properties."},
 		{"property set rejects classes", nil, "class Box {} Box.field = 1;\n", 0, "> > \n", "Runtime error: Only instances have fields."},
 		{"dynamic fields require string names", nil, "class Box {} var b = Box(); b[1] = 2;\n", 0, "> > \n", "Runtime error: Field name must be a string."},
-		{"native helpers require instances", nil, "deleteField(nil, \"x\");\n", 0, "> > \n", "Runtime error: First argument must be an instance."},
+		{"native helpers require instances", nil, "delete(nil, \"x\");\n", 0, "> > \n", "Runtime error: First argument must be an instance."},
 		{"native helpers require string names", nil, "class Box {} print hasField(Box(), 1);\n", 0, "> > \n", "Runtime error: Field name must be a string."},
 		{"property assignment respects surrounding precedence", nil, "class Box {} var b = Box(); 1 + b.field = 3;\n", 0, "> > \n", "Invalid assignment target."},
 		{"indexed assignment respects surrounding precedence", nil, "class Box {} var b = Box(); 1 + b[\"field\"] = 3;\n", 0, "> > \n", "Invalid assignment target."},

@@ -112,15 +112,21 @@ func TestConcurrentGCInstanceMutation(t *testing.T) {
 				head.child = Node();
 				head.child.text = "new" + "Value";
 				head.text = "over" + "written";
-				deleteField(head, "text");
+				delete(head, "text");
 				head.self = head.child;
 				head.child.parent = head;
 				head["dynamic" + "Key"] = "field" + "Value";
+				fun make() {
+					fun saved() { return "new" + "Function"; }
+					return saved;
+				}
+				head.fn = make();
+				make = nil;
 			`) != InterpretOK {
 				t.Fatal("VM could not mutate fields while worker was paused")
 			}
 			canonical := make(map[string]Value)
-			for _, text := range []string{"Node", "child", "text", "parent", "self", "dynamicKey", "newValue", "fieldValue"} {
+			for _, text := range []string{"Node", "child", "text", "parent", "self", "dynamicKey", "newValue", "fieldValue", "fn", "saved", "new", "Function"} {
 				canonical[text] = vm.intern(text, false)
 			}
 			release()
