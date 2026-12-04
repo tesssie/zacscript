@@ -19,6 +19,7 @@ const (
 	precTerm        precedence = 7
 	precFactor      precedence = 8
 	precUnary       precedence = 9
+	precCall        precedence = 10
 )
 
 type parser struct {
@@ -56,7 +57,7 @@ type parseRule struct {
 	precedence precedence
 }
 
-var expressionRules [TokenColon + 1]parseRule
+var expressionRules [TokenRightBracket + 1]parseRule
 
 // Initialize at startup because the parser methods also read the rule table.
 func init() {
@@ -75,7 +76,10 @@ func init() {
 	expressionRules[TokenQuestion] = parseRule{infix: (*parser).conditional, precedence: precConditional}
 	expressionRules[TokenNumber] = parseRule{prefix: (*parser).number}
 	expressionRules[TokenString] = parseRule{prefix: (*parser).stringLiteral}
-	expressionRules[TokenLeftParen] = parseRule{prefix: (*parser).grouping}
+	expressionRules[TokenLeftParen] = parseRule{prefix: (*parser).grouping, infix: (*parser).call, precedence: precCall}
+	// Property setters need the surrounding expression's assignment permission.
+	expressionRules[TokenDot] = parseRule{precedence: precCall}
+	expressionRules[TokenLeftBracket] = parseRule{precedence: precCall}
 	expressionRules[TokenMinus] = parseRule{prefix: (*parser).unary, infix: (*parser).binary, precedence: precTerm}
 	expressionRules[TokenPlus] = parseRule{infix: (*parser).binary, precedence: precTerm}
 	expressionRules[TokenSlash] = parseRule{infix: (*parser).binary, precedence: precFactor}
@@ -100,7 +104,7 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	}
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
@@ -130,7 +134,9 @@ func (p *parser) finish(opcode byte) bool {
 }
 
 func (p *parser) declaration() {
-	if p.match(TokenVar) {
+	if p.match(TokenClass) {
+		p.classDeclaration()
+	} else if p.match(TokenVar) {
 		p.varDeclaration()
 	} else {
 		p.statement()
@@ -154,12 +160,48 @@ func (p *parser) varDeclaration() {
 	}
 	p.consume(TokenSemicolon, "Expect ';' after variable declaration.")
 	if !p.panicMode {
-		if p.scopeDepth == 0 {
-			p.emitGlobal(OpDefineGlobal, name)
-		} else {
-			// The initializer's result already occupies the local's stack slot.
-			p.locals[len(p.locals)-1].initialized = true
-		}
+		p.defineVariable(name)
+	}
+}
+
+func (p *parser) defineVariable(name Token) {
+	if p.scopeDepth == 0 {
+		p.emitGlobal(OpDefineGlobal, name)
+	} else {
+		// The value already occupies the local's stack slot.
+		p.locals[len(p.locals)-1].initialized = true
+	}
+}
+
+func (p *parser) classDeclaration() {
+	p.consume(TokenIdentifier, "Expect class name.")
+	if p.panicMode {
+		return
+	}
+	name := p.previous
+	if p.scopeDepth > 0 && !p.declareLocal(name) {
+		return
+	}
+	p.emitNameInstruction(OpClass, OpClassLong, name)
+	if p.panicMode {
+		return
+	}
+	p.defineVariable(name)
+	p.consume(TokenLeftBrace, "Expect '{' before class body.")
+	p.consume(TokenRightBrace, "Expect '}' after class body.")
+}
+
+func (p *parser) emitNameInstruction(short, long byte, name Token) {
+	index, err := p.chunk.addBytecodeConstant(p.vm.intern(name.Lexeme, true))
+	if err != nil {
+		p.errorAt(name, err.Error())
+		return
+	}
+	if index <= 0xFF {
+		p.chunk.Write(short, name.Line)
+		p.chunk.Write(byte(index), name.Line)
+	} else {
+		p.chunk.writeLongInstruction(long, index, name.Line)
 	}
 }
 
@@ -569,7 +611,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	}
 	// Leave statement boundaries for synchronization.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 		p.errorAt(p.current, "Expect expression.")
 		return
 	}
@@ -596,7 +638,14 @@ func (p *parser) parsePrecedence(minimum precedence) {
 			break
 		}
 		p.advance()
-		rule.infix(p)
+		switch p.previous.Type {
+		case TokenDot:
+			p.dot(canAssign)
+		case TokenLeftBracket:
+			p.subscript(canAssign)
+		default:
+			rule.infix(p)
+		}
 	}
 	if canAssign && !p.panicMode && p.match(TokenEqual) {
 		p.errorAt(p.previous, "Invalid assignment target.")
@@ -699,6 +748,58 @@ func (p *parser) literal() {
 func (p *parser) grouping() {
 	p.parsePrecedence(precAssignment)
 	p.consume(TokenRightParen, "Expect ')' after expression.")
+}
+
+func (p *parser) call() {
+	count := 0
+	if p.current.Type != TokenRightParen {
+		for {
+			if count == 255 {
+				p.errorAt(p.current, "Cannot have more than 255 arguments.")
+				return
+			}
+			p.parsePrecedence(precAssignment)
+			count++
+			if !p.match(TokenComma) {
+				break
+			}
+		}
+	}
+	p.consume(TokenRightParen, "Expect ')' after arguments.")
+	if !p.panicMode {
+		p.chunk.Write(OpCall, p.previous.Line)
+		p.chunk.Write(byte(count), p.previous.Line)
+	}
+}
+
+func (p *parser) dot(canAssign bool) {
+	p.consume(TokenIdentifier, "Expect property name after '.'.")
+	if p.panicMode {
+		return
+	}
+	name := p.previous
+	short, long := OpGetProperty, OpGetPropertyLong
+	if canAssign && p.match(TokenEqual) {
+		p.parsePrecedence(precAssignment)
+		short, long = OpSetProperty, OpSetPropertyLong
+	}
+	if !p.panicMode {
+		p.emitNameInstruction(short, long, name)
+	}
+}
+
+func (p *parser) subscript(canAssign bool) {
+	p.parsePrecedence(precAssignment)
+	p.consume(TokenRightBracket, "Expect ']' after field name.")
+	end := p.previous
+	opcode := OpGetIndex
+	if canAssign && p.match(TokenEqual) {
+		p.parsePrecedence(precAssignment)
+		opcode = OpSetIndex
+	}
+	if !p.panicMode {
+		p.chunk.Write(opcode, end.Line)
+	}
 }
 
 func (p *parser) unary() {

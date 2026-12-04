@@ -2,8 +2,21 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
+
+func TestVMClassPropertyConstantWidths(t *testing.T) {
+	for _, padding := range []int{254, 255, 256, 0x010203} {
+		t.Run(fmt.Sprint(padding), func(t *testing.T) {
+			var vm VM
+			source := strings.Repeat("0;", padding) + `class Box {} var b = Box(); b.field = 9; var answer = b.field;`
+			if vm.Interpret(source) != InterpretOK || vm.globals.bindings[vm.globals.ids["answer"]].value != NumberValue(9) {
+				t.Fatal("class or field instruction decoded the wrong constant index")
+			}
+		})
+	}
+}
 
 func TestVMCollectsDiscardedStrings(t *testing.T) {
 	var vm VM
@@ -30,6 +43,21 @@ func TestVMInterpretChunk(t *testing.T) {
 		want InterpretResult
 	}{
 		{"empty return", []byte{OpReturn}, InterpretRuntimeError},
+		{"truncated class", []byte{OpClass}, InterpretRuntimeError},
+		{"truncated long class", []byte{OpClassLong, 0, 0}, InterpretRuntimeError},
+		{"class name must be a string", []byte{OpClass, 0, OpHalt}, InterpretRuntimeError},
+		{"invalid class name index", []byte{OpClass, 1, OpHalt}, InterpretRuntimeError},
+		{"truncated call", []byte{OpCall}, InterpretRuntimeError},
+		{"call without callee", []byte{OpCall, 0, OpHalt}, InterpretRuntimeError},
+		{"call missing argument", []byte{OpNil, OpCall, 1, OpHalt}, InterpretRuntimeError},
+		{"property get underflow", []byte{OpGetProperty, 0, OpHalt}, InterpretRuntimeError},
+		{"property set underflow", []byte{OpNil, OpSetProperty, 0, OpHalt}, InterpretRuntimeError},
+		{"truncated property", []byte{OpNil, OpGetProperty}, InterpretRuntimeError},
+		{"truncated long property", []byte{OpNil, OpGetPropertyLong, 0, 0}, InterpretRuntimeError},
+		{"property name must be a string", []byte{OpNil, OpGetProperty, 0, OpHalt}, InterpretRuntimeError},
+		{"invalid property index", []byte{OpNil, OpNil, OpSetPropertyLong, 0, 0, 1, OpHalt}, InterpretRuntimeError},
+		{"index get underflow", []byte{OpNil, OpGetIndex, OpHalt}, InterpretRuntimeError},
+		{"index set underflow", []byte{OpNil, OpNil, OpSetIndex, OpHalt}, InterpretRuntimeError},
 		{"end try without a handler", []byte{OpEndTry, OpHalt}, InterpretRuntimeError},
 		{"try with target outside chunk", []byte{OpTry, 0, 1, OpHalt}, InterpretRuntimeError},
 		{"halt with an active handler", []byte{OpTry, 0, 0, OpHalt}, InterpretRuntimeError},

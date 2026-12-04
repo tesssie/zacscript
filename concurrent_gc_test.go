@@ -83,6 +83,76 @@ func TestConcurrentGCPublicationAndExecution(t *testing.T) {
 	}
 }
 
+func TestConcurrentGCInstanceMutation(t *testing.T) {
+	for _, phase := range []string{"mark", "sweep", "sweep-batch", "finish"} {
+		t.Run(phase, func(t *testing.T) {
+			reached, resume := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			vm := VM{concurrent: &concurrentCollector{phaseHook: func(p string) {
+				if p == phase {
+					once.Do(func() { close(reached); <-resume })
+				}
+			}}}
+			release := sync.OnceFunc(func() { close(resume) })
+			t.Cleanup(func() { release(); vm.waitForGC() })
+			if vm.Interpret(`class Node {} var head = Node(); head.self = head; head.text = "old" + "Value";`) != InterpretOK {
+				t.Fatal("could not initialize graph")
+			}
+			// Ensure the sweep-batch hook is reached, even with a small graph.
+			for i := range 130 {
+				vm.intern(fmt.Sprintf("discard-%d", i), false)
+			}
+			vm.startConcurrentGC()
+			select {
+			case <-reached:
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker did not reach scheduling hook")
+			}
+			if vm.Interpret(`
+				head.child = Node();
+				head.child.text = "new" + "Value";
+				head.text = "over" + "written";
+				deleteField(head, "text");
+				head.self = head.child;
+				head.child.parent = head;
+				head["dynamic" + "Key"] = "field" + "Value";
+			`) != InterpretOK {
+				t.Fatal("VM could not mutate fields while worker was paused")
+			}
+			canonical := make(map[string]Value)
+			for _, text := range []string{"Node", "child", "text", "parent", "self", "dynamicKey", "newValue", "fieldValue"} {
+				canonical[text] = vm.intern(text, false)
+			}
+			release()
+			vm.waitForGC()
+			if vm.Interpret("") != InterpretOK {
+				t.Fatal("could not release previous constants")
+			}
+			for range 2 {
+				vm.collectGarbage()
+				for text, value := range canonical {
+					entry := vm.strings.lookup(value, value.object.hash)
+					if entry == nil || entry.key != value {
+						t.Fatalf("mutation lost canonical field string %q", text)
+					}
+				}
+			}
+			for _, text := range []string{"oldValue", "overwritten"} {
+				if _, found := vm.strings.Get(StringValue(text)); found {
+					t.Fatalf("discarded field value %q survived later collections", text)
+				}
+			}
+			if vm.Interpret(`head = nil; Node = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+				t.Fatal("could not release cyclic graph")
+			}
+			vm.collectGarbage()
+			if vm.strings.count != 0 {
+				t.Fatal("unreachable mutated graph retained strings")
+			}
+		})
+	}
+}
+
 func TestConcurrentGCBackpressure(t *testing.T) {
 	for _, oversized := range []bool{false, true} {
 		t.Run(fmt.Sprintf("oversized=%v", oversized), func(t *testing.T) {

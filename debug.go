@@ -25,6 +25,24 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return constantInstruction("OP_CONSTANT", chunk, offset, 1)
 	case OpConstantLong:
 		return constantInstruction("OP_CONSTANT_LONG", chunk, offset, 3)
+	case OpClass:
+		return constantInstruction("OP_CLASS", chunk, offset, 1)
+	case OpClassLong:
+		return constantInstruction("OP_CLASS_LONG", chunk, offset, 3)
+	case OpCall:
+		return localInstruction("OP_CALL", chunk, offset, 1)
+	case OpGetProperty:
+		return constantInstruction("OP_GET_PROPERTY", chunk, offset, 1)
+	case OpGetPropertyLong:
+		return constantInstruction("OP_GET_PROPERTY_LONG", chunk, offset, 3)
+	case OpSetProperty:
+		return constantInstruction("OP_SET_PROPERTY", chunk, offset, 1)
+	case OpSetPropertyLong:
+		return constantInstruction("OP_SET_PROPERTY_LONG", chunk, offset, 3)
+	case OpGetIndex:
+		fmt.Println("OP_GET_INDEX")
+	case OpSetIndex:
+		fmt.Println("OP_SET_INDEX")
 	case OpGetGlobal:
 		return globalInstruction("OP_GET_GLOBAL", chunk, offset)
 	case OpSetGlobal:

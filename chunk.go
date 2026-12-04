@@ -39,6 +39,15 @@ const OpDup byte = 30
 const OpLoop byte = 31
 const OpTry byte = 32
 const OpEndTry byte = 33
+const OpClass byte = 34
+const OpClassLong byte = 35
+const OpCall byte = 36
+const OpGetProperty byte = 37
+const OpGetPropertyLong byte = 38
+const OpSetProperty byte = 39
+const OpSetPropertyLong byte = 40
+const OpGetIndex byte = 41
+const OpSetIndex byte = 42
 
 const maxLongOperand = 0xFFFFFF
 

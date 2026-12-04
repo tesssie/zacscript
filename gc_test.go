@@ -20,6 +20,132 @@ func withCollectors(t *testing.T, check func(*testing.T, *VM)) {
 	}
 }
 
+func TestVMGCClassNames(t *testing.T) {
+	for _, root := range []string{"stack", "global", "constant", "compiling"} {
+		t.Run(root, func(t *testing.T) {
+			withCollectors(t, func(t *testing.T, vm *VM) {
+				name := vm.intern("Brioche", false)
+				// A caller-owned class name must preserve this VM's canonical
+				// string without marking or rewriting the caller's object.
+				foreignName := StringValue("Brioche")
+				klass := ClassValue(foreignName.object)
+				var chunk Chunk
+				switch root {
+				case "stack":
+					vm.push(klass)
+				case "global":
+					id, _ := vm.globals.intern("kept")
+					vm.globals.bindings[id] = globalBinding{name: "kept", value: klass, defined: true}
+				case "constant":
+					chunk.AddConstant(klass)
+					vm.Chunk = &chunk
+				case "compiling":
+					chunk.AddConstant(klass)
+					vm.compiling = &chunk
+				}
+				vm.intern("discard", false)
+				for range 2 {
+					vm.collectGarbage()
+					if got := vm.intern("Brioche", false); got != name {
+						t.Fatal("live class lost its canonical name during collection")
+					}
+				}
+				vm.waitForGC()
+				if foreignName.object.marked || klass.class.name != foreignName.object {
+					t.Fatal("collector mutated a caller-owned class name")
+				}
+				if _, found := vm.strings.Get(StringValue("discard")); found {
+					t.Fatal("unreachable string survived collection")
+				}
+				vm.truncateStack(0)
+				vm.globals = globalTable{}
+				vm.Chunk, vm.compiling = nil, nil
+				vm.collectGarbage()
+				if _, found := vm.strings.Get(StringValue("Brioche")); found {
+					t.Fatal("unreachable class name survived collection")
+				}
+			})
+		})
+	}
+}
+
+func TestVMGCInstanceGraphs(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		if vm.Interpret(`
+			class Node {}
+			var head = Node();
+			head.self = head;
+			head["dynamic" + "Key"] = "kept" + "Value";
+			head.removed = "discard" + "Value";
+			deleteField(head, "removed");
+			for (var i = 0; i < 4096; i = i + 1) {
+				var node = Node();
+				node.previous = head;
+				head = node;
+			}
+			Node = nil;
+		`) != InterpretOK {
+			t.Fatal("could not construct deep, cyclic instance graph")
+		}
+		// Release compiler constants so only the instance graph retains these
+		// strings. Observing a getter here would re-intern and mask lost identity.
+		if vm.Interpret("") != InterpretOK {
+			t.Fatal("could not release previous constants")
+		}
+		vm.waitForGC()
+		canonical := make(map[string]Value)
+		for _, text := range []string{"Node", "previous", "self", "dynamicKey", "keptValue"} {
+			entry := vm.strings.lookup(StringValue(text), hashString(text))
+			if entry == nil {
+				t.Fatalf("graph already lost %q", text)
+			}
+			canonical[text] = entry.key
+		}
+		for range 2 {
+			vm.collectGarbage()
+			for text, value := range canonical {
+				entry := vm.strings.lookup(value, value.object.hash)
+				if entry == nil || entry.key != value {
+					t.Fatalf("collection lost graph string %q or its canonical identity", text)
+				}
+			}
+			if _, found := vm.strings.Get(StringValue("discardValue")); found {
+				t.Fatal("deleted field retained its string")
+			}
+		}
+		if vm.Interpret(`head = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("could not release graph")
+		}
+		vm.collectGarbage()
+		if vm.strings.count != 0 || vm.stringBytes != 0 {
+			t.Fatal("unreachable instance cycle retained interned strings")
+		}
+	})
+}
+
+func TestVMGCForeignInstanceFields(t *testing.T) {
+	instance := Value{kind: instanceKind, instance: &ObjInstance{class: ClassValue(StringValue("Box").object).class}}
+	instance.instance.fields.Set(StringValue("text"), StringValue("same"))
+	var chunk Chunk
+	chunk.WriteConstant(instance, 1)
+	index := chunk.AddConstant(StringValue("text"))
+	chunk.Write(OpGetProperty, 1)
+	chunk.Write(byte(index), 1)
+	chunk.WriteConstant(StringValue("same"), 1)
+	chunk.Write(OpEqual, 1)
+	chunk.Write(OpHalt, 1)
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		for range 2 {
+			if vm.InterpretChunk(&chunk) != InterpretOK || len(vm.Stack) != 1 || vm.Stack[0] != BoolValue(true) {
+				t.Fatal("foreign instance field did not compare by canonical string identity")
+			}
+			vm.collectGarbage()
+		}
+	})
+}
+
 func TestVMGCStressRoots(t *testing.T) {
 	withCollectors(t, func(t *testing.T, vm *VM) {
 		vm.stressGC = true

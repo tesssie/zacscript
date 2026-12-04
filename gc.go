@@ -40,20 +40,54 @@ func (vm *VM) markValue(value Value) {
 	}
 }
 
-// visitRoots runs only on the VM thread, including while compiling.
+// visitRoots traverses the reachable object graph only on the VM thread,
+// including while compiling. The concurrent worker receives string pointers,
+// never mutable instances or their field tables. Its snapshot cost therefore
+// includes this traversal. Go reclaims classes, instances and field storage.
 func (vm *VM) visitRoots(visit func(Value)) {
-	for _, value := range vm.Stack {
+	var pending []*ObjInstance
+	var seen map[*ObjInstance]bool
+	visitRoot := func(value Value) {
 		visit(value)
+		switch value.kind {
+		case classKind:
+			visit(internedStringValue(value.class.name))
+		case instanceKind:
+			if seen == nil {
+				seen = make(map[*ObjInstance]bool)
+			}
+			if !seen[value.instance] {
+				seen[value.instance] = true
+				pending = append(pending, value.instance)
+			}
+		}
+	}
+	for _, value := range vm.Stack {
+		visitRoot(value)
 	}
 	for _, binding := range vm.globals.bindings {
 		if binding.defined {
-			visit(binding.value)
+			visitRoot(binding.value)
 		}
 	}
 	for _, chunk := range []*Chunk{vm.Chunk, vm.compiling} {
 		if chunk != nil {
 			for _, value := range chunk.Constants.Values {
-				visit(value)
+				visitRoot(value)
+			}
+		}
+	}
+	// Use a worklist rather than recursion: user graphs may be deep or cyclic.
+	for len(pending) > 0 {
+		last := len(pending) - 1
+		instance := pending[last]
+		pending[last] = nil
+		pending = pending[:last]
+		visit(internedStringValue(instance.class.name))
+		for _, entry := range instance.fields.entries {
+			if entry.state == bucketOccupied {
+				visitRoot(entry.key)
+				visitRoot(entry.value)
 			}
 		}
 	}

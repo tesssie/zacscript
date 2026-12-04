@@ -57,6 +57,8 @@ const TokenNext TokenType = 50
 const TokenBegin TokenType = 51
 const TokenRescue TokenType = 52
 const TokenRetry TokenType = 53
+const TokenLeftBracket TokenType = 54
+const TokenRightBracket TokenType = 55
 
 type Token struct {
 	Type   TokenType
@@ -111,6 +113,10 @@ func (s *Scanner) ScanToken() Token {
 		return s.makeToken(TokenLeftParen)
 	case ')':
 		return s.makeToken(TokenRightParen)
+	case '[':
+		return s.makeToken(TokenLeftBracket)
+	case ']':
+		return s.makeToken(TokenRightBracket)
 	case '{':
 		if mode >= 0 {
 			s.modes[mode].braceDepth++

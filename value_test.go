@@ -1,9 +1,24 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
+
+func ExampleClassValue() {
+	name := StringValue("Brioche")
+	klass := ClassValue(name.object)
+	alias := klass
+	PrintValue(klass)
+	fmt.Println()
+	fmt.Println(klass == alias)
+	fmt.Println(klass == ClassValue(name.object))
+	// Output:
+	// Brioche
+	// true
+	// false
+}
 
 func TestValueArrayWrite(t *testing.T) {
 	var array ValueArray

@@ -61,7 +61,18 @@ func (g *globalTable) intern(name string) (int, bool) {
 	}
 	name = strings.Clone(name)
 	g.ids[name] = id
-	g.bindings = append(g.bindings, globalBinding{name: name})
+	binding := globalBinding{name: name}
+	// Bind field helpers lazily so existing global IDs stay unchanged. Like
+	// ordinary globals, these names can be redeclared or shadowed by locals.
+	switch name {
+	case "hasField":
+		binding.value = Value{kind: nativeKind, native: hasFieldNative}
+		binding.defined = true
+	case "deleteField":
+		binding.value = Value{kind: nativeKind, native: deleteFieldNative}
+		binding.defined = true
+	}
+	g.bindings = append(g.bindings, binding)
 	return id, true
 }
 
@@ -155,6 +166,137 @@ func (vm *VM) run(constantsInterned bool) InterpretResult {
 				constant = vm.intern(constant.object.text, false)
 			}
 			vm.push(constant)
+		case OpClass, OpClassLong:
+			width := 1
+			if instruction == OpClassLong {
+				width = 3
+			}
+			index, ok := vm.Chunk.readOperand(vm.IP, width)
+			if !ok || index >= len(vm.Chunk.Constants.Values) {
+				return InterpretRuntimeError
+			}
+			vm.IP += width
+			name := vm.Chunk.Constants.Values[index]
+			if name.kind != stringKind || name.object == nil {
+				return InterpretRuntimeError
+			}
+			if !constantsInterned {
+				name = vm.intern(name.object.text, false)
+			}
+			vm.push(ClassValue(name.object))
+		case OpCall:
+			count, ok := vm.Chunk.readOperand(vm.IP, 1)
+			if !ok || vm.StackTop < count+1 {
+				return InterpretRuntimeError
+			}
+			vm.IP++
+			slot := vm.StackTop - count - 1
+			callee := vm.Stack[slot]
+			var result Value
+			switch callee.kind {
+			case classKind:
+				if count != 0 {
+					errorMessage = fmt.Sprintf("Expected 0 arguments but got %d.", count)
+					break
+				}
+				result = Value{kind: instanceKind, instance: &ObjInstance{class: callee.class}}
+			case nativeKind:
+				if callee.native != hasFieldNative && callee.native != deleteFieldNative {
+					return InterpretRuntimeError
+				}
+				if count != 2 {
+					errorMessage = fmt.Sprintf("Expected 2 arguments but got %d.", count)
+					break
+				}
+				receiver, name := vm.Stack[slot+1], vm.Stack[slot+2]
+				if receiver.kind != instanceKind {
+					errorMessage = "First argument must be an instance."
+					break
+				}
+				if name.kind != stringKind {
+					errorMessage = "Field name must be a string."
+					break
+				}
+				found := false
+				if callee.native == hasFieldNative {
+					_, found = receiver.instance.fields.Get(name)
+				} else {
+					found = receiver.instance.fields.Delete(name)
+				}
+				result = BoolValue(found)
+			default:
+				errorMessage = "Can only call functions and classes."
+			}
+			if errorMessage == "" {
+				vm.truncateStack(slot)
+				vm.push(result)
+			}
+		case OpGetProperty, OpGetPropertyLong, OpSetProperty, OpSetPropertyLong, OpGetIndex, OpSetIndex:
+			set := instruction == OpSetProperty || instruction == OpSetPropertyLong || instruction == OpSetIndex
+			indexed := instruction == OpGetIndex || instruction == OpSetIndex
+			operands := 1
+			if set {
+				operands++
+			}
+			if indexed {
+				operands++
+			}
+			if vm.StackTop < operands {
+				return InterpretRuntimeError
+			}
+			slot := vm.StackTop - operands
+			receiver := vm.Stack[slot]
+			var name Value
+			if indexed {
+				name = vm.Stack[slot+1]
+			} else {
+				width := 1
+				if instruction == OpGetPropertyLong || instruction == OpSetPropertyLong {
+					width = 3
+				}
+				index, ok := vm.Chunk.readOperand(vm.IP, width)
+				if !ok || index >= len(vm.Chunk.Constants.Values) {
+					return InterpretRuntimeError
+				}
+				vm.IP += width
+				name = vm.Chunk.Constants.Values[index]
+				if name.kind != stringKind || name.object == nil {
+					return InterpretRuntimeError
+				}
+				if !constantsInterned {
+					name = vm.intern(name.object.text, false)
+				}
+			}
+			if receiver.kind != instanceKind {
+				errorMessage = "Only instances have properties."
+				if set {
+					errorMessage = "Only instances have fields."
+				}
+				break
+			}
+			if name.kind != stringKind {
+				errorMessage = "Field name must be a string."
+				break
+			}
+			var result Value
+			if set {
+				result = vm.Stack[vm.StackTop-1]
+				receiver.instance.fields.set(name, result, name.object.hash)
+			} else {
+				var found bool
+				result, found = receiver.instance.fields.Get(name)
+				if !found {
+					errorMessage = fmt.Sprintf("Undefined property '%s'.", name.object.text)
+					break
+				}
+				if result.kind == stringKind {
+					// Caller-owned instances may contain noncanonical strings.
+					// Intern before publication, keeping the receiver rooted.
+					result = vm.intern(result.object.text, false)
+				}
+			}
+			vm.truncateStack(slot)
+			vm.push(result)
 		case OpGetGlobal, OpSetGlobal, OpDefineGlobal:
 			id, ok := vm.Chunk.readOperand(vm.IP, 3)
 			if !ok || vm.Chunk.globals != &vm.globals || id >= len(vm.globals.bindings) {

@@ -25,6 +25,7 @@ func TestScannerTokens(t *testing.T) {
 		want   []Token
 	}{
 		{"empty", "", []Token{{TokenEOF, "", 1}}},
+		{"brackets", "[\n]", []Token{{TokenLeftBracket, "[", 1}, {TokenRightBracket, "]", 2}, {TokenEOF, "", 2}}},
 		{"punctuation and lookahead", "(){},.-+;/* ! != = == > >= < <= !x", []Token{
 			{TokenLeftParen, "(", 1}, {TokenRightParen, ")", 1},
 			{TokenLeftBrace, "{", 1}, {TokenRightBrace, "}", 1},
