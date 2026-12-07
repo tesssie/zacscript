@@ -1,0 +1,758 @@
+# Zacscript language guide
+
+**This is the rulebook for the Zacscript you can run today.** It explains what you can write, what it means, and what is not supported yet.
+
+Start with the examples. Read the precise details and testing notes at the end when you need them. Nothing in this guide changes how the interpreter works.
+
+**Find a topic:**
+
+| Topic | What you will learn |
+|---|---|
+| [Getting started](#getting-started) | A complete small program and how to run it |
+| [Program structure](#program-structure) | Statements, semicolons, names, comments and keywords |
+| [Variables and values](#variables-and-values) | Declaration, booleans, nil, numbers, strings, reassignment and scope |
+| [Operators and comparisons](#operators-and-comparisons) | Arithmetic, equality, truthiness, `and` and `or` |
+| [Conditions](#conditions) | Choosing work with `if`, `else` and `switch` |
+| [Loops](#loops) | Repeating work with `while`, `for` and `next` |
+| [Functions](#functions) | Parameters, calls, return values and current limitations |
+| [Classes and objects](#classes-and-objects) | Classes, instances, initializers, methods and fields |
+| [Collections](#collections) | HashMaps, keys, membership and deletion |
+| [Error handling](#error-handling) | Compile/runtime errors, `begin`, `rescue` and `retry` |
+| [Built-in functions](#built-in-functions) | The functions Zacscript provides |
+
+After the language sections, see [differences from Lox](#what-zacscript-does-differently-from-lox), [unsupported features](#what-you-cannot-use-yet), and [precise details](#precise-details) such as limits, CLI behavior and GC.
+
+## Getting started
+
+This program creates a person, saves a score, and prints both:
+
+```javascript
+class Person {
+  init(name) { this.name = name; }
+  greet() { return "Hello, " + this.name; }
+}
+
+var person = Person("Tessy");
+var scores = HashMap();
+scores[person.name] = 95;
+
+print person.greet();       // prints: Hello, Tessy
+print scores[person.name]; // prints: 95
+```
+
+`class` describes a kind of object. `Person("Tessy")` creates one object. `var` gives a value a name. `HashMap()` creates a collection of keys and values. `print` displays a value.
+
+Save a program in a file and run it from the repository root:
+
+```sh
+go run . example.zac
+```
+
+Use a file for multi-line programs. Running `go run .` without a path starts the interactive prompt, which accepts one complete program or expression **per input line**. It does not gather several lines into a declaration.
+
+## Program structure
+
+### End ordinary statements with a semicolon
+
+```javascript
+var score = 95;
+score = score + 1;
+print score; // prints: 96
+```
+
+Use `;` after variable declarations, expression statements, `print`, `return`, `next` and `retry`. Function and class declarations end with their closing brace instead.
+
+There is one convenience exception: a whole submission containing just an expression without `;` prints its result. This works in the prompt **and in a file**:
+
+```javascript
+2 + 3 // prints: 5
+```
+
+Writing `2 + 3;` instead evaluates the expression and discards the answer. A normal `add(2, 3);` call also discards its returned value; use `print` to display it.
+
+Empty files and files containing only comments or whitespace succeed without printing anything. The interpreter checks the whole submission for compile errors before executing it. A compile error prevents all statements in that submission from running.
+
+### Names, comments and keywords
+
+Names may contain English letters, digits and `_`, but cannot start with a digit. Capitalization matters: `score` and `Score` are different names. Non-ASCII text such as `茶` is allowed in strings, not in names.
+
+Use `//` for a comment lasting to the end of the line. Space, tab, carriage return and newline separate tokens. `/* ... */` comments are not supported. Error line numbers start at 1 and advance at each newline.
+
+These words belong to the language and cannot be ordinary variable names:
+
+```text
+and     begin   case    class   default else    false
+for     fun     if      next    nil     or      print
+rescue  retry   return  super   switch  this    true
+var     while
+```
+
+`super` is reserved for syntax that is not implemented. `HashMap`, `len` and the other built-in names are ordinary names, not keywords. `continue`, `break`, `catch` and `throw` have no special statement meaning.
+
+Rule references: **LEX-01, LEX-02, LEX-03, STMT-01, STMT-02, CLI-01, CLI-02**.
+
+## Variables and values
+
+### What values can a variable hold?
+
+| Kind of value | Examples | Meaning |
+|---|---|---|
+| Number | `42`, `3.14`, `-5` | A numeric value; whole and fractional numbers use the same type |
+| String | `"Hello"`, `""` | Text inside double quotes; `""` is empty text |
+| Boolean | `true`, `false` | A yes/no or true/false value |
+| Nil | `nil` | An explicit “no value” value; also the default for an uninitialized variable |
+| Function | A function declared with `fun` | Code you can save and call later |
+| Built-in function | `clock`, `len` | A function supplied by the interpreter |
+| Class | A declared class such as `Person` | A class value you can call to create an instance |
+| Instance | The result of `Person("Tessy")` | One object, with its own fields |
+| Saved method | `person.greet` | A method remembering the object it belongs to |
+| HashMap | `HashMap()` | A mutable collection of keys and values |
+
+The function, class and method examples assume those names have been declared. Later sections show how to create and use each one.
+
+Write booleans and `nil` in lowercase, without quotes. `true` is a boolean, but `"true"` is text. Likewise, `nil` is different from `"nil"`, `false`, `0` and `""`. Zacscript does not automatically convert one kind of value to another.
+
+### Declare a variable with `var`
+
+A variable is a name that holds a value. A declaration has these parts:
+
+```text
+var name = value;
+│   │      │
+│   │      └─ the starting value
+│   └──────── the name you choose
+└──────────── declares the variable
+```
+
+For example:
+
+```javascript
+var age = 25;
+var price = 19.95;
+var name = "Tessy";
+var isActive = true;
+var isFinished = false;
+var result = nil;
+
+print age;        // prints: 25
+print price;      // prints: 19.95
+print name;       // prints: Tessy
+print isActive;   // prints: true
+print isFinished; // prints: false
+print result;     // prints: nil
+```
+
+Use `var`, a space, a valid name, `=`, a starting value, then `;`. You do **not** write `bool`, `int` or `string` as a type annotation, and Go's `:=` declaration syntax is not supported.
+
+### Leaving out the starting value gives `nil`
+
+```javascript
+var result;
+print result; // prints: nil
+
+result = 42;
+print result; // prints: 42
+```
+
+`var result;` declares the variable with `nil`. Later, `result = 42;` updates it. Use `var` to declare a name; use `=` without `var` to update an existing variable.
+
+### A variable can later hold a different kind of value
+
+```javascript
+var answer = 42;
+print answer; // prints: 42
+
+answer = "forty-two";
+print answer; // prints: forty-two
+```
+
+This is **dynamic typing**: `answer` is not permanently restricted to the type of its first value. That does not make every operation valid: for example, `1 + "2"` is a runtime error, not an automatic conversion.
+
+Reading an undefined global or assigning to one raises a runtime error. Assignment does not create a variable.
+
+### Inner blocks have their own local names
+
+```javascript
+var name = "outside";
+{
+  var name = "inside";
+  print name; // prints: inside
+}
+print name;   // prints: outside
+```
+
+This is called **scope**: where a name is visible. An inner name can temporarily hide an outer name. It does not replace the outer variable.
+
+- A global name can be declared again with `var`.
+- A local name cannot be declared twice in the same scope.
+- A local variable cannot read itself while its initial value is being calculated.
+- Function parameters and the function's outer body share a scope.
+- A variable declared in a `for` initializer belongs to that loop.
+
+An ordinary `{ statements }` block creates a scope. The braces around a class or switch body have their own syntax and are not ordinary statement blocks.
+
+Rule references: **VAL-01, SCOPE-01, SCOPE-02**.
+
+### Numbers
+
+Zacscript currently has one number type, backed by Go's `float64`. It does not have separate integer and decimal types. A source number is digits with an optional fractional part, such as `12` or `12.34`; the minus in `-5` is an operator.
+
+Write `0.5`, not `.5`, and `123.0`, not `123.`. Exponents such as `1e3`, hexadecimal numbers and digit separators are not supported as numeric literals. A literal outside what the number parser accepts is a compile error.
+
+### Strings are text between double quotes
+
+```javascript
+var name = "Tessy";
+print "Hello, " + name; // prints: Hello, Tessy
+print "caf" + "é";     // prints: café
+```
+
+Strings may contain non-ASCII text and actual line breaks. Their text is kept as written; no Unicode normalization is performed.
+
+**There are no escape sequences yet.** Writing `\n` inside a string gives a backslash and an `n`, not a line break. A backslash also cannot escape a double quote. A string without a closing quote is an error.
+
+**Interpolation does not work yet.** A string containing `${...}` fails compilation. The scanner recognizes that notation, but the compiler cannot execute it. Use string concatenation for now. There is also no implemented escape for writing a literal `${` within a string.
+
+Rule references: **LEX-04, LEX-05, LEX-06**.
+
+## Operators and comparisons
+
+### Arithmetic
+
+```javascript
+print 2 + 3 * 4;   // prints: 14
+print (2 + 3) * 4; // prints: 20
+print 9 / 2;       // prints: 4.5
+print 10 - 3 - 2;  // prints: 5
+```
+
+`-`, `*`, `/` and numeric comparisons require numbers. `+` accepts either two numbers or two strings. It does not convert between them automatically.
+
+### Only `false` and `nil` count as false
+
+```javascript
+if (0) print "zero counts as true"; // prints: zero counts as true
+print !nil;                        // prints: true
+print !false;                      // prints: true
+print !"";                         // prints: false
+```
+
+Zero and the empty string count as true, as do all objects. `!` means “not” and always produces a boolean.
+
+### Equality compares values, not their printed appearance
+
+```javascript
+print 1 == "1";               // prints: false
+print "hel" + "lo" == "hello"; // prints: true
+print 3 >= 2;                 // prints: true
+print nil != false;           // prints: true
+```
+
+Use `==` and `!=` for equality. Different types are unequal. Strings compare by text. Numbers and booleans compare by value, and `nil` equals `nil`.
+
+For classes, instances, functions, maps and saved methods, equality asks whether both values refer to the **same object**, not whether their contents match. Copying a saved method keeps its identity; retrieving the method again creates another saved-method value. Copies of the same built-in function compare equal.
+
+`<`, `<=`, `>` and `>=` compare numbers only, not strings.
+
+### `and` and `or` skip unnecessary work
+
+```javascript
+var changed = false;
+false and (changed = true);
+print changed;            // prints: false
+print nil or "fallback";  // prints: fallback
+print "ready" and 42;     // prints: 42
+```
+
+`and` stops if its left value is falsey. `or` stops if its left value is truthy. They return the selected operand, which does not have to be a boolean.
+
+Rule references: **VAL-02, VAL-03, VAL-04, EVAL-02**. Number edge cases and operator order are in [Precise details](#precise-details).
+
+## Conditions
+
+### Choose with `if` and `else`
+
+```javascript
+var score = 72;
+if (score >= 50) {
+  print "passed"; // prints: passed
+} else {
+  print "try again";
+}
+```
+
+The `else` part is optional. Without braces, an `else` belongs to the nearest unmatched `if`. Put variable, function and class declarations inside a block when using them as a branch or loop body.
+
+### Choose a matching case with `switch`
+
+```javascript
+var role = "admin";
+switch (role) {
+  case "admin": print "full access"; // prints: full access
+  case "guest": print "read only";
+  default: print "unknown role";
+}
+```
+
+The first equal case wins. Only its body runs, even if that body is empty. There is no fallthrough into the next case and no need for `break`.
+
+The switch value is evaluated once. Case expressions run in order until a match is found; later ones do not run. An optional `default` must come last and runs only if nothing matches. A case label does not create its own scope; use `{ ... }` inside a case for local declarations.
+
+Rule references: **FLOW-01, FLOW-03**.
+
+## Loops
+
+### Repeat while a condition is true with `while`
+
+```javascript
+var n = 3;
+while (n > 0) n = n - 1;
+print n; // prints: 0
+```
+
+Check the condition before each iteration. If it is false at the start, the body does not run.
+
+### Count or update a variable with `for`
+
+```javascript
+var total = 0;
+for (var i = 0; i < 5; i = i + 1) {
+  if (i == 2) next;
+  total = total + i;
+}
+print total; // prints: 8
+```
+
+The three parts of `for` are the initializer, condition and increment. The initializer runs once, the condition is checked before each iteration, and the increment runs after the body or a `next;`.
+
+All three parts are optional. If the condition is absent, it is treated as true. There is no `break` statement.
+
+### Skip the rest of an iteration with `next`
+
+`next;` means “skip the rest of this iteration.” In a `for` loop, it still runs the increment. In a `while` loop, it returns to the condition. It targets the nearest loop, even from a switch inside that loop. It cannot jump into a caller's loop or be used outside a loop.
+
+Rule references: **FLOW-01, FLOW-02**.
+
+## Functions
+
+### Declare a function, call it, and return an answer
+
+```javascript
+fun add(a, b) {
+  return a + b;
+}
+
+print add(2, 3); // prints: 5
+```
+
+`a` and `b` are the function's parameters. A call supplies arguments for them. The argument count must match exactly; `add(2)` is a runtime error. Arguments are evaluated left to right before the runtime argument-count check.
+
+`return value;` ends the current function immediately. `return;` and reaching the end return `nil`. Each call has its own local variables. A `return` exits any loops and protected blocks inside that function as well. You cannot use `return` at the top level of a script.
+
+Functions can call themselves, be assigned to variables, and be passed or returned like other values:
+
+```javascript
+fun twice(n) { return n * 2; }
+fun apply(operation, value) { return operation(value); }
+
+var operation = twice;
+print apply(operation, 6); // prints: 12
+```
+
+Functions and saved methods can also be stored in fields or maps. Classes and built-ins are callable too. Trying to call a number, string or another non-callable value raises `Can only call functions and classes.`
+
+### Important limit: no closures yet
+
+A nested function can exist, but it cannot use a local variable or parameter belonging to an enclosing function. That requires **closures**, which are not implemented.
+
+This is rejected:
+
+```javascript
+fun outer(name) {
+  fun inner() { return name; }
+}
+// compile error: Cannot capture an enclosing local variable before closures are supported.
+```
+
+The same restriction applies to capturing an outer `this`, local class name, or a local function's own enclosing declaration. It is rejected instead of silently using a same-named global. A nested function that does not capture outer locals is allowed.
+
+Global recursion and mutual recursion are allowed, provided the required globals have been defined before the calls execute.
+
+Rule references: **FUN-01, FUN-02, FUN-03, FUN-04**.
+
+## Classes and objects
+
+### A class describes objects; calling it creates one
+
+```javascript
+class Person {
+  init(name) { this.name = name; }
+  greet() { return "Hello, " + this.name; }
+}
+
+var person = Person("Tessy");
+print person.name;    // prints: Tessy
+print person.greet(); // prints: Hello, Tessy
+```
+
+`person` is an **instance**: one object created from the class. It has its own fields. `this` means the instance whose method is running.
+
+`init` runs when the instance is created. Its arguments come from the class call. A class without `init` accepts no arguments.
+
+An initializer always returns its instance, including when it ends with `return;`. It cannot return a different value with `return expression;`. Calling `person.init(...)` explicitly, or through a saved method, also returns that instance. An ordinary function named `init` is just an ordinary function.
+
+Class declarations create distinct class objects, even if they share a printed name. Class names are retained for printing. Classes themselves do not have instance fields or static methods. Inheritance is not implemented. You cannot assign to `this` or use it outside a class method context.
+
+### A saved method remembers its original object
+
+```javascript
+class Person {
+  init(name) { this.name = name; }
+  greet() { return "Hello, " + this.name; }
+}
+
+var person = Person("Tessy");
+var sayHello = person.greet;
+person = nil;
+print sayHello(); // prints: Hello, Tessy
+```
+
+Access without parentheses saves the method; parentheses call it. A saved method keeps its original receiver even if it is stored on another object. This is supported, even though general closures are not.
+
+Methods can call other methods through `this`. A saved `init` method follows the same initializer rules as a direct call.
+
+Rule references: **OBJ-01, OBJ-02, OBJ-03**.
+
+### Add fields when you need them
+
+```javascript
+class Person {}
+var person = Person();
+
+person.name = "Tessy";
+person["sc" + "ore"] = 95;
+
+print person.name;     // prints: Tessy
+print person["score"]; // prints: 95
+```
+
+Dot access uses a name written in the program. Bracket access lets the program calculate the name. For instance fields and methods, the computed name must be a string. Fields can hold any value, and assigning a field returns the assigned value.
+
+A field is checked before a method with the same name. If that field is `nil` or not callable, a method call does not silently fall back to the class method.
+
+### Missing, empty and deleted are different
+
+```javascript
+class Person {}
+var person = Person();
+
+person.name = nil;
+print hasField(person, "name"); // prints: true
+print delete(person, "name");   // prints: true
+print hasField(person, "name"); // prints: false
+print delete(person, "name");   // prints: false
+```
+
+Setting a field to `nil` does not remove it. `delete` removes an own field and tells you whether it existed. `hasField` and `delete` examine own fields, not class methods. Deleting a field that hid a method makes that method visible again.
+
+Reading a name that is neither a field nor a method raises an error such as `Undefined property 'name'.` Use `hasField` to check for an own field, or handle a failing access with `rescue`.
+
+Rule references: **OBJ-04, OBJ-05**.
+
+## Collections
+
+### Store values under keys with a HashMap
+
+```javascript
+var scores = HashMap();
+scores["Tessy"] = 95;
+scores["Alex"] = 80;
+
+print scores["Tessy"];       // prints: 95
+print has(scores, "Alex");   // prints: true
+print len(scores);           // prints: 2
+print delete(scores, "Alex"); // prints: true
+print len(scores);           // prints: 1
+```
+
+`HashMap()` takes no arguments and creates an empty map. Use brackets to read or write entries, not dots. Assignment returns the value you stored. Values can include objects, functions, saved methods, other maps, or the map itself.
+
+Allowed keys are strings, numbers, booleans and `nil`. `1`, `"1"` and `true` are different keys. Strings match by text. Positive and negative zero identify the same key. Infinities are allowed, but NaN is rejected for all key operations, including calls through entries. Objects, functions and maps cannot be keys.
+
+### A missing key is not the same as a key storing `nil`
+
+```javascript
+var values = HashMap();
+values["answer"] = nil;
+
+print has(values, "answer"); // prints: true
+print values["answer"];     // prints: nil
+print has(values, "absent"); // prints: false
+```
+
+Reading or calling a missing entry raises `Undefined map key.` Overwriting an entry does not increase length. Deleting an absent key returns false and leaves length unchanged. Length counts existing entries, not reserved storage or deleted buckets.
+
+Assigning a map to another variable shares it; it does not make a copy:
+
+```javascript
+var first = HashMap();
+var second = first;
+second["x"] = 7;
+
+print first["x"];          // prints: 7
+print first == second;     // prints: true
+print first == HashMap();  // prints: false
+```
+
+You can call a function or saved method stored in a map with `map[key](arguments)`. Maps do not yet have literals, iteration, a promised entry order, or comparison by contents.
+
+Rule references: **MAP-01, MAP-02, MAP-03, MAP-04, MAP-05**.
+
+## Error handling
+
+### Compile errors prevent a program from starting
+
+Missing syntax, invalid assignment targets and forbidden uses such as top-level `return` are compile errors. `rescue` cannot catch them. An unterminated string is also a compile error.
+
+### Runtime errors can be handled with `rescue`
+
+```javascript
+var values = HashMap();
+begin {
+  print values["missing"];
+} rescue {
+  print "No value was stored"; // prints: No value was stored
+}
+print "Still running";         // prints: Still running
+```
+
+Run the `begin` body. If it succeeds, skip `rescue`. If a language runtime error escapes it, stop that body and run `rescue`. After rescue finishes, continue after the whole statement.
+
+This also works when a called function fails. Failed calls and inner local variables are discarded; surviving outer variables remain. An error in a rescue body can reach an outer handler, but is not caught again by that same handler.
+
+There are no typed catches or error objects yet. A rescue cannot inspect the error message or type. Handled errors print no automatic diagnostic. There is no `throw`, `catch`, `ensure` or `finally` syntax.
+
+### Retry repeats the whole protected body
+
+```javascript
+var values = HashMap();
+var attempts = 0;
+
+begin {
+  attempts = attempts + 1;
+  print values["answer"]; // prints: 42
+} rescue {
+  values["answer"] = 42;
+  retry;
+}
+print attempts; // prints: 2
+```
+
+The first attempt fails before printing the missing value. Rescue stores it and restarts the whole `begin` body. The second attempt succeeds.
+
+**Retry does not undo changes.** The counter and other completed changes remain. There is no automatic attempt limit, so a retry can repeat forever. Only `retry;` is supported, not `retry(3)`. It targets the nearest enclosing rescue in the same function and cannot restart a caller's rescue.
+
+Inside a loop, retry repeats the protected work in the current iteration. `next;` instead advances the nearest loop. These jumps and function returns discard the locals and handlers they leave behind, while preserving handlers that still enclose the destination.
+
+Rule references: **ERR-01, ERR-02, ERR-03, ERR-04**.
+
+## Built-in functions
+
+| Function | What it does |
+|---|---|
+| `HashMap()` | Creates a fresh empty map |
+| `len(map)` | Counts live map entries |
+| `has(map, key)` | Checks whether a map contains a key |
+| `hasField(instance, name)` | Checks whether an instance has an own field |
+| `delete(receiver, key)` | Removes a map entry or own instance field; returns whether it existed |
+| `clock()` | Returns elapsed seconds from a process-wide monotonic starting point |
+
+`len` and `has` are map-only; they do not work on strings or instances. `hasField` is instance-only. `delete` accepts either a map or an instance; an instance field name must be a string. Argument counts and types are checked.
+
+Built-ins can be saved, passed around, shadowed or redeclared like ordinary global values. There are no built-in conversion, input, file-access or explicit garbage-collection functions.
+
+`clock()` measures elapsed time, including waiting and time between prompt inputs. It is not a calendar timestamp or CPU-time measurement.
+
+Rule references: **API-01, API-02**.
+
+## What Zacscript does differently from Lox
+
+The main deliberate additions are:
+
+- **More control flow:** `switch`, `next;` and `begin`/`rescue`/`retry;`.
+- **Computed field names:** `person["na" + "me"]`.
+- **Field membership and deletion:** `hasField` and `delete`.
+- **HashMaps:** first-class maps, membership, length and deletion.
+- **Expression convenience:** a sole expression without `;` prints its answer, including in a file.
+- **Larger indexes:** long constant/local instructions and a growing value stack.
+- **Different tooling/runtime choices:** opt-in lint and trace flags, elapsed-time `clock()`, extra runtime-error text, and GC integrated with Go.
+
+Saved methods and errors for missing properties are also in complete clox. They are **not** Zacscript-only additions. Empty programs succeeding, dynamic typing, nil defaults and most ordinary expression behavior also follow Lox.
+
+Features missing from complete Lox are a separate matter: **closures and inheritance are not implemented**. That is a current limitation, not a claim that Lox itself lacks them.
+
+## What you cannot use yet
+
+- Closures and inheritance, including executable `super`.
+- String interpolation such as `${value}` and conditional expressions such as `condition ? a : b`.
+- Static types, inferred static types or a separate integer type.
+- Arrays, map literals, collection iteration or modules/imports.
+- Custom bracket-access behavior for user-defined classes.
+- Static methods, custom equality/hash behavior, general operator overloading or user-defined printing hooks.
+- Error objects, typed catches, explicit throwing or built-in bounded retries.
+- Automatic conversions between strings, numbers and other types.
+
+Delegation and verified forwarding have been discussed but are not implemented. Earlier `begin`/`catch`/`throw` ideas are proposals; the working syntax is `begin`/`rescue`.
+
+## Precise details
+
+These details matter for edge cases and for writing conformance tests. You do not need them to follow the earlier examples.
+
+### Operator order
+
+From weakest binding to strongest:
+
+1. Assignment: `=`
+2. `or`
+3. `and`
+4. Equality: `==`, `!=`
+5. Comparison: `<`, `<=`, `>`, `>=`
+6. Addition/subtraction: `+`, `-`
+7. Multiplication/division: `*`, `/`
+8. Unary: `!`, `-`
+9. Calls, dot access and bracket access
+
+Parentheses override this order. Assignment groups from the right (`a = b = 5`); ordinary binary arithmetic groups from the left (`10 - 3 - 2`). Binary operands and call arguments evaluate left to right.
+
+Assignment to a variable, field or map entry evaluates to the assigned value. An invalid assignment target is a compile error.
+
+For immediate `object.method(args)` and `object[key](args)` calls, Zacscript evaluates the receiver, the computed key if present, and the arguments **before** looking up the field, method or entry. An argument that changes the entry can change which callable runs.
+
+Writing `(object.method)(args)` or `(object[key])(args)` retrieves the callable first, before evaluating the arguments. This applies to instance calls and callable map entries. See the [invocation guide](functions.md#methods-initializers-and-method-values).
+
+`?:` is recognized by a parser exercise but rejected before execution. It is not part of the executable operator list above.
+
+Rule references: **EVAL-01, EVAL-03**.
+
+### Floating-point edge cases
+
+Current arithmetic follows Go's floating-point operations:
+
+- `1 / 0` gives positive infinity, not a catchable divide-by-zero error.
+- `0 / 0` gives NaN, meaning “not a number.”
+- NaN does not equal itself. All ordered comparisons involving NaN are false.
+- Positive and negative zero compare equal.
+- There are no dedicated NaN or infinity literals.
+
+These are current implementation semantics, not a separate integer or decimal arithmetic design. Strings are compared by text through the interpreter's canonical string inventory; Unicode-normalized-equivalent spellings are not automatically merged.
+
+Rule reference: **VAL-05**.
+
+### Output and diagnostics
+
+`print` and standalone-expression mode append a newline. Strings print without quotes. Numbers currently use Go `%g` formatting.
+
+| Value | Printed form |
+|---|---|
+| No value | `nil` |
+| Boolean | `true` or `false` |
+| Class | Its name, such as `Person` |
+| Instance | `Person instance` |
+| Function or saved method | `<fn name>` |
+| Built-in function | `<native fn>` |
+| Map | `<HashMap>` |
+
+Maps do not print their contents recursively, so printing a cycle does not recurse forever. There are no user-defined printing hooks.
+
+An unhandled runtime error writes its source line and message to stderr. Errors in nested calls also show named call frames, from the failing call back to the script. The CLI then adds:
+
+```text
+It is what it is.
+Runtime error while executing source.
+```
+
+That wrapper appears once per unhandled failed submission, not for handled errors, compile errors or file-I/O errors. The error details come **before** the wrapper today. Older drafts proposed a different order; that proposed order is not implemented.
+
+These formatting and ordering details are observations of the current implementation, not claims that each was separately chosen as permanent language policy.
+
+Rule references: **OUT-01, ERR-05**.
+
+### CLI behavior and exit codes
+
+Put flags before the script path: `go run . -lint example.zac` or `go run . -trace example.zac`. A file does not need a `.zac` extension.
+
+- `-trace` shows the stack and instructions before execution.
+- `-lint` adds advisory undefined-global warnings for successfully compiled files, sometimes suggesting a similar name. It does not stop execution, change name resolution, check types or apply to interactive input.
+- `-h` or `-help` displays help successfully.
+- Options stop being parsed at the first positional path.
+
+The interactive prompt displays `>` followed by a space. Globals survive across lines. Compile/runtime errors do not exit the prompt or undo earlier successful state changes. EOF ends normally, even without a final newline.
+
+| Built executable exit code | Meaning |
+|---|---|
+| 0 | Success |
+| 64 | Invalid flags or usage |
+| 65 | Lexical or compile error |
+| 70 | Unhandled runtime failure |
+| 74 | File or input I/O failure |
+
+For exact exit-code tests, run a built executable. The `go run` tool can wrap a program's nonzero exit code.
+
+Rule reference: **CLI-03**. Script and prompt rules also appear under CLI-01/CLI-02 earlier.
+
+### Implementation limits
+
+- A function or method can declare at most **255 parameters**, and a call can supply at most **255 arguments**.
+- There can be **64 active call frames including the script**, so at most 63 active user calls. Exceeding this produces a recoverable `Stack overflow.` error. There is no tail-call optimization guarantee.
+- The value stack grows with available Go memory. It no longer has the original 256-value ceiling.
+- Short local indexes cover 0–255. Long local, constant and global-name indexes fit 24 bits: 0–16,777,215. This is an encoding limit, not a promise that enough memory exists to fill it.
+- Branch/loop distances fit 65,535 bytecode bytes. Oversized spans are compile errors.
+
+These are implementation limits, not the range of numeric values. See [local-capacity ADR](adr/0001-expand-local-variable-capacity.md).
+
+Rule references: **LIMIT-01, LIMIT-02**.
+
+### Memory and garbage collection
+
+Go reclaims physical object, table and bytecode storage. Zacscript additionally tracks which interned strings remain reachable and removes unreachable ones from its inventory. A deleted map entry releases its key/value references, but bucket storage is not promised to shrink automatically.
+
+Reachable values include those needed by the stack, globals, executing and compiling code, suspended calls, fields, class methods, saved receivers and map keys/values. Cycles are supported. A host-only Go reference is not automatically a root for Zacscript's own string collector.
+
+The synchronous collector is the default, including in the CLI. The concurrent string collector is an internal opt-in experiment, not a CLI option or a claim of better overall performance. A VM supports only one interpreting caller; concurrent collection does not make its objects/maps safe for concurrent user access.
+
+There is no language promise about exactly when memory is reclaimed or whether process memory usage immediately falls. Malformed bytecode supplied by host code is an internal VM failure, not a source-level exception contract.
+
+Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-add-mark-and-sweep-garbage-collection.md), [experimental concurrent GC](adr/0005-design-concurrent-string-garbage-collection.md).
+
+## For maintainers: scope and test evidence
+
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test. It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+
+Existing test entry points:
+
+| Area | Where to look |
+|---|---|
+| Source tokens and scanner-only interpolation | `TestScannerTokens`, `TestScannerKeywords`, `TestScannerInterpolation` |
+| Language behavior and actual CLI | Named cases in `TestCLI`; `testdata/smoke.zac` |
+| Functions, objects and wide indexes | `TestVMFunctionChunks`, `TestVMFunctionConstantWidths`, `TestVMClassPropertyConstantWidths` |
+| HashMaps and underlying tables | `TestVMHashMapMatchesGoMap`, `TestTableMatchesGoMap`, `TestTablePrimitiveKeys` |
+| Lint and internal bytecode | `TestGlobalLint`, VM tests and examples |
+| Limits and constants | Argument/local/jump/frame cases in `TestCLI`; `TestChunkWriteConstant` |
+| Memory preservation and reclamation | `gc_test.go`, `concurrent_gc_test.go`, `TestVMCollectsDiscardedStrings` |
+
+The smoke script checks 53 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
+
+GitHub Actions runs vet, the full Go test suite and race checks on pushes and pull requests. Still needed: a reviewed test mapping for every rule, stronger diagnostic checks, bounded fuzz targets and the complete upstream-corpus inventory. Code coverage and this guide do not prove complete language conformance.
+
+Run existing checks from the repository root:
+
+```sh
+go test ./... -count=1
+go test -race ./... -count=1
+go vet ./...
+go run . testdata/smoke.zac
+```
+
+Primary sources: [scanner](../scanner.go), [compiler](../compiler.go), [values](../value.go), [VM](../vm.go), [CLI](../main.go), [lint](../lint.go), [hash table](../hash_table.go) and the [functions/API guide](functions.md). The decisions for [next](adr/0003-add-next-for-loops.md) and [rescue/retry](adr/0002-add-begin-rescue-and-retry.md) have separate ADRs. Update the affected rules and tests together when behavior changes.

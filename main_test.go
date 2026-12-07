@@ -101,6 +101,14 @@ func TestCLI(t *testing.T) {
 		{"REPL final unterminated line", nil, "1", 0, "> 1\n\n", ""},
 		{"REPL long line", nil, strings.Repeat(" ", 70*1024) + "1\n", 0, "> 1\n> \n", ""},
 		{"arithmetic script", []string{script}, "", 0, "-7\n", ""},
+		{"end-to-end Zacscript smoke script", []string{filepath.Join("testdata", "smoke.zac")}, "", 0,
+			"PASS values, scopes and control flow\n" +
+				"PASS functions and returns\n" +
+				"PASS classes, methods and fields\n" +
+				"PASS HashMaps\n" +
+				"PASS errors, rescue and retry\n" +
+				"PASS allocation pressure and retained graphs\n" +
+				"53\nALL CHECKS PASSED\n", ""},
 		{"operator precedence and associativity", nil, "-2 * 3 + 24 / 4 / 2 - 1\n", 0, "> -4\n> \n", ""},
 		{"long constant instruction", nil, strings.Repeat("1 + ", 256) + "1\n", 0, "> 257\n> \n", ""},
 		{"trace executes source", []string{"-trace"}, "2\n", 0, "> " + traceOutput + "> \n", ""},

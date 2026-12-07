@@ -1,0 +1,168 @@
+// Run from the repository root: go run . testdata/smoke.zac
+// No host-side assertions or special interpreter mode are needed.
+var checks = 0;
+fun check(condition, label) {
+  if (!condition) {
+    print "FAIL: " + label;
+    nil + 1; // An unhandled runtime error gives the CLI a nonzero exit status.
+  }
+  checks = checks + 1;
+}
+
+check(-2 * 3 + 24 / 4 / 2 - 1 == -4, "arithmetic precedence");
+check(3 > 2 and 2 >= 2 and 1 < 2 and 2 <= 2, "comparisons");
+check(nil == nil and false != nil and 1 != true, "typed equality");
+check(!nil and !false and !!0 and !!"", "truthiness");
+check("caf" + "é" == "café", "string concatenation and equality");
+var touched = 0;
+false and (touched = 1);
+true or (touched = 2);
+check(touched == 0, "logical short circuit");
+check((nil or "fallback") == "fallback", "logical operand result");
+var scope = 7;
+{ var scope = 11; check(scope == 11, "local shadowing"); }
+check(scope == 7, "outer scope preserved");
+var a;
+var b;
+a = b = 13;
+check(a == 13 and b == 13, "assignment result");
+var branch = 0;
+if (false) branch = 99; else branch = 3;
+check(branch == 3, "if and else");
+var total = 0;
+for (var i = 0; i < 6; i = i + 1) {
+  if (i == 2) next;
+  total = total + i;
+}
+check(total == 13, "for and next");
+var countdown = 3;
+while (countdown > 0) countdown = countdown - 1;
+check(countdown == 0, "while");
+var selected = 0;
+switch (2) {
+  case 1: selected = 99;
+  case 2: selected = 5;
+  default: selected = 99;
+}
+check(selected == 5, "switch without fallthrough");
+switch (nil) { case false: selected = 99; default: selected = 8; }
+check(selected == 8, "switch default");
+print "PASS values, scopes and control flow";
+
+fun fib(n) {
+  if (n < 2) return n;
+  return fib(n - 1) + fib(n - 2);
+}
+fun subtract(a, b) { var result = a - b; return result; }
+fun apply(operation, a, b) { return operation(a, b); }
+fun empty() {}
+fun bare() { return; }
+fun factory() { fun twice(n) { return n * 2; } return twice; }
+fun early() { begin { for (var i = 0; i < 3; i = i + 1) return i + 6; } rescue { return 99; } }
+check(fib(10) == 55, "recursive calls and frame locals");
+check(100 + subtract(9, 2) * 3 == 121, "return to caller expression");
+check(apply(subtract, 3, 10) == -7, "first class function arguments");
+check(empty() == nil and bare() == nil, "implicit and bare returns");
+check(factory()(9) == 18, "returned noncapturing function");
+check(early() == 6, "return unwinds loops and handlers");
+var start = clock();
+check(clock() >= start, "monotonic clock");
+print "PASS functions and returns";
+
+class Person {
+  init(name) { this.name = name; }
+  greet(prefix) { return prefix + this.name; }
+  read() { return this.answer; }
+}
+var person = Person("Ada");
+check(person.name == "Ada", "initializer and this");
+check(person.greet("Hi ") == "Hi Ada", "direct method invocation");
+check(person["gre" + "et"]("Dear ") == "Dear Ada", "computed method invocation");
+var saved = person.greet;
+var other = Person("Bea");
+other.saved = saved;
+check(other.saved("Hello ") == "Hello Ada", "saved method retains original receiver");
+person["dy" + "namic"] = 17;
+check(person.dynamic == 17 and hasField(person, "dynamic"), "computed field and membership");
+person.dynamic = nil;
+check(hasField(person, "dynamic"), "nil field remains present");
+check(delete(person, "dynamic") and !delete(person, "dynamic"), "field deletion");
+person.greet = subtract;
+check(person.greet(9, 4) == 5, "field shadows method");
+check(delete(person, "greet"), "delete shadowing field");
+check(person.greet("Hey ") == "Hey Ada", "deletion reveals method");
+check(person.init("Ada") == person, "initializer returns instance");
+print "PASS classes, methods and fields";
+
+var map = HashMap();
+check(len(map) == 0, "empty map");
+map[1] = 3;
+map["1"] = 5;
+map[true] = 7;
+map[nil] = 11;
+check(map[1] + map["1"] + map[true] + map[nil] == 26, "distinct primitive key types");
+map[-0] = 13;
+check(map[0] == 13, "signed zero aliases");
+map["nil"] = nil;
+check(has(map, "nil") and map["nil"] == nil, "stored nil versus absent key");
+check((map[1] = 19) == 19 and len(map) == 6, "overwrite and assignment result");
+check(delete(map, "1") and !delete(map, "1") and len(map) == 5, "map deletion and live size");
+map["1"] = 23;
+check(map["1"] == 23 and len(map) == 6, "reinsertion after deletion");
+var alias = map;
+check(alias == map and map != HashMap(), "map identity and aliasing");
+map["child"] = HashMap();
+map["child"]["answer"] = 29;
+check(alias["child"]["answer"] == 29, "nested maps");
+map["self"] = map;
+check(map["self"] == map, "map cycle");
+map["method"] = saved;
+check(map["method"]("Hello ") == "Hello Ada", "map holds bound method");
+map["function"] = subtract;
+check(map["function"](12, 5) == 7, "map holds function");
+print "PASS HashMaps";
+
+var caught = 0;
+begin { person.absent; } rescue { caught = caught + 1; }
+begin { map["absent"]; } rescue { caught = caught + 1; }
+begin { map[0 / 0] = 1; } rescue { caught = caught + 1; }
+begin { subtract(1); } rescue { caught = caught + 1; }
+begin { nil.field; } rescue { caught = caught + 1; }
+check(caught == 5, "recoverable field, map, key, arity and receiver errors");
+var attempts = 0;
+begin {
+  attempts = attempts + 1;
+  person.read();
+} rescue {
+  person.answer = 31;
+  retry;
+}
+check(attempts == 2 and person.read() == 31, "retry after failed method call");
+fun fail() { return nil + 1; }
+fun recover() { var preserved = 37; begin { fail(); } rescue { return preserved; } }
+check(recover() == 37, "callee unwinding preserves caller locals");
+fun recurse() { recurse(); }
+var overflow = false;
+begin { recurse(); } rescue { overflow = true; }
+check(overflow and subtract(8, 3) == 5, "recover from call stack overflow");
+print "PASS errors, rescue and retry";
+
+// Allocation pressure exercises live map/instance/method graphs through the
+// public CLI. Host-side GC tests separately verify collection and reclamation.
+map["ke" + "pt"] = "va" + "lue";
+person.map = map;
+map["person"] = person;
+person = nil;
+other = nil;
+saved = nil;
+var garbage = "";
+for (var i = 0; i < 1500; i = i + 1) {
+  garbage = garbage + "abcdefghijklmnopqrstuvwxyz012345";
+}
+check(map["kept"] == "value", "map strings survive allocation pressure");
+check(map["method"]("Hi ") == "Hi Ada", "saved receiver survives allocation pressure");
+check(map["person"].map == map, "cyclic object graph survives allocation pressure");
+check(len(map) == 12, "map size after mixed operations");
+print "PASS allocation pressure and retained graphs";
+print checks;
+print "ALL CHECKS PASSED";
