@@ -2,6 +2,24 @@
 
 The current interpreter supports user-defined functions, calls, recursion, return statements, class methods, `this`, initializers, bound-method values and HashMaps. See [Calls and functions](docs/functions.md) for examples, limits, GC integration, the [HashMap API](docs/functions.md#hashmaps), and the remaining closure/inheritance boundaries. Run a script with `go run . path/to/script.zac`, or use `go run .` for the line-oriented REPL.
 
+## Testing the current language
+
+Use Go 1.27 or newer and run these commands from the repository root:
+
+```sh
+go test ./... -count=1
+go test -race ./... -count=1
+go vet ./...
+```
+
+`main_test.go` builds the real interpreter and runs source programs through its CLI, checking standard output, diagnostics and exit codes. It covers expressions, scope, control flow, functions, recursion, classes, methods, HashMaps and error recovery, including invalid programs and implementation limits. Other tests cover scanner tokens, bytecode encoding and execution, linting, hash-table behaviour and garbage collection. The race run checks the Go implementation for data races; it does not make a VM safe for concurrent interpreting callers.
+
+For a focused language check, run `go test -run '^TestCLI$' -v -count=1`. For statement coverage of the Go tests, run `go test ./... -count=1 -cover`; the CLI test builds a separate, uninstrumented interpreter, so that percentage does not include its subprocess execution. Benchmarks are separate from correctness tests; see [HashMap testing and benchmarks](docs/functions.md#testing-and-comparison-with-go).
+
+Add a regression case whenever a language feature or bug fix changes what a program prints, which error it reports or whether it succeeds. Include a valid program, an invalid program and meaningful boundary cases. Most source cases currently live inside Go tests rather than a standalone `.zac` conformance corpus, and there are no Go fuzz targets yet. A useful next step is a small `testdata/` collection of `.zac` programs with expected output, diagnostics and exit status, run through the same CLI. Fuzzing the scanner and compiler can follow. Closures and inheritance are documented unsupported features, not working features that this suite certifies.
+
+`.gitlab-ci.yml` runs vet, the full test suite and the race checks using the Go 1.27 image. It requires a GitLab runner that supports that image and Go's race detector (for example, a Linux amd64 Docker runner with a C compiler). Adding this file does not connect the GitHub repository to GitLab or start a remote pipeline. No test-download or report-artifact behaviour is configured.
+
 ## Historical notes: Chapter 14, step 1
 
 The rest of this page preserves the original Chapter 14 learning checkpoint; its descriptions of unimplemented features refer to that checkpoint, not the current interpreter.
