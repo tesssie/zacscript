@@ -18,7 +18,7 @@ For a focused language check, run `go test -run '^TestCLI$' -v -count=1`. For st
 
 Add a regression case whenever a language feature or bug fix changes what a program prints, which error it reports or whether it succeeds. Include a valid program, an invalid program and meaningful boundary cases. Most source cases currently live inside Go tests rather than a standalone `.zac` conformance corpus, and there are no Go fuzz targets yet. A useful next step is a small `testdata/` collection of `.zac` programs with expected output, diagnostics and exit status, run through the same CLI. Fuzzing the scanner and compiler can follow. Closures and inheritance are documented unsupported features, not working features that this suite certifies.
 
-`.gitlab-ci.yml` runs vet, the full test suite and the race checks using the Go 1.27 image. It requires a GitLab runner that supports that image and Go's race detector (for example, a Linux amd64 Docker runner with a C compiler). Adding this file does not connect the GitHub repository to GitLab or start a remote pipeline. No test-download or report-artifact behaviour is configured.
+`.github/workflows/ci.yml` runs vet, the full test suite and the race checks on GitHub Actions for pushes and pull requests. It uses an Ubuntu runner and the Go version declared in `go.mod`. A failed check fails the job. No deployment, test-download or report-artifact behaviour is configured.
 
 ## Historical notes: Chapter 14, step 1
 
