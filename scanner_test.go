@@ -26,7 +26,7 @@ func TestScannerTokens(t *testing.T) {
 	}{
 		{"empty", "", []Token{{TokenEOF, "", 1}}},
 		{"brackets", "[\n]", []Token{{TokenLeftBracket, "[", 1}, {TokenRightBracket, "]", 2}, {TokenEOF, "", 2}}},
-		{"punctuation and lookahead", "(){},.-+;/* ! != = == > >= < <= !x", []Token{
+		{"punctuation and lookahead", "(){},.-+;/ * ! != = == > >= < <= !x", []Token{
 			{TokenLeftParen, "(", 1}, {TokenRightParen, ")", 1},
 			{TokenLeftBrace, "{", 1}, {TokenRightBrace, "}", 1},
 			{TokenComma, ",", 1}, {TokenDot, ".", 1},
@@ -57,8 +57,34 @@ func TestScannerTokens(t *testing.T) {
 		{"errors consume input including NUL", "@\x00# name2 _", []Token{
 			{TokenError, "Unexpected character.", 1},
 			{TokenError, "Unexpected character.", 1},
-			{TokenError, "Unexpected character.", 1},
+			{TokenError, "Unexpected '#'. Use // for comments.", 1},
 			{TokenIdentifier, "name2", 1}, {TokenIdentifier, "_", 1}, {TokenEOF, "", 1},
+		}},
+		{"block comments span lines and do not nest", "a /* one\ntwo /* three */ b\n/**/c/***/d */", []Token{
+			{TokenIdentifier, "a", 1}, {TokenIdentifier, "b", 2},
+			{TokenIdentifier, "c", 3}, {TokenIdentifier, "d", 3},
+			{TokenStar, "*", 3}, {TokenSlash, "/", 3}, {TokenEOF, "", 3},
+		}},
+		{"block comment inside an expression", "1 +/* two */2", []Token{
+			{TokenNumber, "1", 1}, {TokenPlus, "+", 1}, {TokenNumber, "2", 1}, {TokenEOF, "", 1},
+		}},
+		{"comment markers inside strings are text", "\"/* not */ // a comment\"", []Token{
+			{TokenString, "\"/* not */ // a comment\"", 1}, {TokenEOF, "", 1},
+		}},
+		{"unterminated block comment reports its opening line", "x\n/* a\n*\n/", []Token{
+			{TokenIdentifier, "x", 1}, {TokenError, "Unterminated block comment.", 2}, {TokenEOF, "", 4},
+		}},
+		{"comment opener needs its own closer", "/*/", []Token{
+			{TokenError, "Unterminated block comment.", 1}, {TokenEOF, "", 1},
+		}},
+		{"first-line shebang is skipped", "#!/usr/bin/env zacscript\nx", []Token{
+			{TokenIdentifier, "x", 2}, {TokenEOF, "", 2},
+		}},
+		{"shebang-only source", "#!/usr/bin/env zacscript", []Token{{TokenEOF, "", 1}}},
+		{"shebang must start the source", " #!x\n#!y", []Token{
+			{TokenError, "Unexpected '#'. Use // for comments.", 1}, {TokenBang, "!", 1}, {TokenIdentifier, "x", 1},
+			{TokenError, "Unexpected '#'. Use // for comments.", 2}, {TokenBang, "!", 2}, {TokenIdentifier, "y", 2},
+			{TokenEOF, "", 2},
 		}},
 		{"keyword trie boundaries", "f t fa fo fu th tr sup superb supar forest funny true2", []Token{
 			{TokenIdentifier, "f", 1}, {TokenIdentifier, "t", 1},
@@ -102,6 +128,14 @@ func TestScannerInterpolation(t *testing.T) {
 			{TokenStringStart, `"`, 1}, {TokenStringText, "a\n", 2},
 			{TokenInterpStart, "${", 2}, {TokenIdentifier, "x", 2},
 			{TokenError, "Unterminated interpolation.", 3}, {TokenEOF, "", 3},
+		})
+	})
+	t.Run("block comments inside interpolation", func(t *testing.T) {
+		checkTokens(t, "\"${x /* } */}\" \"${/* }", []Token{
+			{TokenStringStart, `"`, 1}, {TokenInterpStart, "${", 1},
+			{TokenIdentifier, "x", 1}, {TokenInterpEnd, "}", 1}, {TokenStringEnd, `"`, 1},
+			{TokenStringStart, `"`, 1}, {TokenInterpStart, "${", 1},
+			{TokenError, "Unterminated block comment.", 1}, {TokenEOF, "", 1},
 		})
 	})
 	t.Run("unterminated interpolated string", func(t *testing.T) {

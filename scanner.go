@@ -1,5 +1,7 @@
 package main
 
+import "strings"
+
 type TokenType int
 
 // Explicit numbers follow the book's token order; these are not VM opcodes.
@@ -80,8 +82,17 @@ type Scanner struct {
 	modes   []scannerMode
 }
 
+// NewScanner skips a "#!" line at the very start of source, so scripts can
+// run directly. The newline stays, keeping later line numbers correct.
 func NewScanner(source string) Scanner {
-	return Scanner{Source: source, Line: 1}
+	start := 0
+	if strings.HasPrefix(source, "#!") {
+		start = len(source)
+		if end := strings.IndexByte(source, '\n'); end >= 0 {
+			start = end
+		}
+	}
+	return Scanner{Source: source, Current: start, Line: 1}
 }
 
 // ScanToken consumes only enough source for the next token, skipping whitespace
@@ -92,7 +103,10 @@ func (s *Scanner) ScanToken() Token {
 		s.Start = s.Current
 		return s.scanStringPart()
 	}
-	s.skipWhitespace()
+	if line, ok := s.skipWhitespace(); !ok {
+		s.modes = nil
+		return Token{Type: TokenError, Lexeme: "Unterminated block comment.", Line: line}
+	}
 	s.Start = s.Current
 	if s.isAtEnd() {
 		if mode >= 0 {
@@ -171,6 +185,9 @@ func (s *Scanner) ScanToken() Token {
 		return s.makeToken(TokenLess)
 	case '"':
 		return s.stringToken()
+	case '#':
+		// Reserved for later syntax; only a first-line "#!" is accepted.
+		return s.errorToken("Unexpected '#'. Use // for comments.")
 	}
 	return s.errorToken("Unexpected character.")
 }
@@ -215,7 +232,10 @@ func (s *Scanner) errorToken(message string) Token {
 	return Token{Type: TokenError, Lexeme: message, Line: s.Line}
 }
 
-func (s *Scanner) skipWhitespace() {
+// skipWhitespace skips whitespace and comments. Block comments do not nest:
+// the first "*/" ends one. For an unclosed block comment it consumes the rest
+// of the source and returns false with the line where the comment opened.
+func (s *Scanner) skipWhitespace() (int, bool) {
 	for {
 		switch s.peek() {
 		case ' ', '\r', '\t':
@@ -224,14 +244,28 @@ func (s *Scanner) skipWhitespace() {
 			s.Line++
 			s.advance()
 		case '/':
-			if s.peekNext() != '/' {
-				return
-			}
-			for s.peek() != '\n' && !s.isAtEnd() {
-				s.advance()
+			switch s.peekNext() {
+			case '/':
+				for s.peek() != '\n' && !s.isAtEnd() {
+					s.advance()
+				}
+			case '*':
+				opening := s.Line
+				s.Current += 2
+				for !(s.peek() == '*' && s.peekNext() == '/') {
+					if s.isAtEnd() {
+						return opening, false
+					}
+					if s.advance() == '\n' {
+						s.Line++
+					}
+				}
+				s.Current += 2
+			default:
+				return 0, true
 			}
 		default:
-			return
+			return 0, true
 		}
 	}
 }

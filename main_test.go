@@ -40,6 +40,22 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(comments, []byte("// first comment\n \t// final comment"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	blockComments := filepath.Join(dir, "block-comments.zac")
+	if err := os.WriteFile(blockComments, []byte("#!/usr/bin/env zacscript\n/* header\n   spans lines */\nprint 1 +/* inline */2;\nprint \"/* not */ // text\";\n/* outer /* inner */ print 3;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	commentLines := filepath.Join(dir, "comment-lines.zac")
+	if err := os.WriteFile(commentLines, []byte("/* one\ntwo\nthree */\nprint 1 + ;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unterminatedComment := filepath.Join(dir, "unterminated-comment.zac")
+	if err := os.WriteFile(unterminatedComment, []byte("print 1;\n/* never\nclosed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lateShebang := filepath.Join(dir, "late-shebang.zac")
+	if err := os.WriteFile(lateShebang, []byte("print 1;\n#!/usr/bin/env zacscript\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	recovery := filepath.Join(dir, "recovery.zac")
 	if err := os.WriteFile(recovery, []byte("print 1 + ;\nprint 2\nprint 3 + ;\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -207,6 +223,13 @@ func TestCLI(t *testing.T) {
 		{"empty script", []string{empty}, "", 0, "", ""},
 		{"whitespace-only script", []string{whitespace}, "", 0, "", ""},
 		{"comment-only script", []string{comments}, "", 0, "", ""},
+		{"shebang, block, inline and unnested comments", []string{blockComments}, "", 0, "3\n/* not */ // text\n3\n", ""},
+		{"block comments keep later line numbers", []string{commentLines}, "", 65, "", "[line 4] Error at ';': Expect expression.\n"},
+		{"unterminated block comment", []string{unterminatedComment}, "", 65, "", "[line 2] Error: Unterminated block comment.\n"},
+		{"shebang only on the first line", []string{lateShebang}, "", 65, "", "[line 2] Error: Unexpected '#'. Use // for comments.\n"},
+		{"REPL ignores a shebang line", nil, "#!/usr/bin/env zacscript\n1 /* inline */ + 2\n", 0, "> > 3\n> \n", ""},
+		{"block comments do not nest", nil, "/* a /* b */ c */\n", 0, "> > \n", "[line 1] Error at '/': Expect expression.\n"},
+		{"hash is not a comment", nil, "print 1; # note\n", 0, "> > \n", "[line 1] Error: Unexpected '#'. Use // for comments.\n"},
 		{"lexical errors fail scripts", []string{broken}, "", 65, "", "[line 1] Error: Unexpected character.\n"},
 		{"recover at semicolon and print keyword", []string{recovery}, "", 65, "", "[line 1] Error at ';': Expect expression.\n[line 3] Error at 'print': Expect ';' after value.\n[line 3] Error at ';': Expect expression.\n"},
 		{"lint suggests a declared global and still executes", []string{"-lint", typo}, "", 70, "", "[line 2] Warning: Undefined global 'oops'. Did you mean 'ooops'?\n[line 2] Runtime error: Undefined variable 'oops'."},

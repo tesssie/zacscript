@@ -72,11 +72,28 @@ Writing `2 + 3;` instead evaluates the expression and discards the answer. A nor
 
 Empty files and files containing only comments or whitespace succeed without printing anything. The interpreter checks the whole submission for compile errors before executing it. A compile error prevents all statements in that submission from running.
 
-### Names, comments and keywords
+### Comments
+
+```javascript
+#!/usr/bin/env zacscript
+/*
+ * Person keeps a name and greets.
+ */
+var total = 1 + /* inline */ 2; // until the end of the line
+print total;                    // prints: 3
+```
+
+`//` starts a comment that lasts to the end of the line. `/*` starts a block comment that ends at the next `*/`, so it can span lines or sit in the middle of an expression. Block comments do not nest: in `/* a /* b */ c */`, the comment ends after `b`, and `c */` is ordinary code. A file that ends before the closing `*/` fails with `Unterminated block comment.`, reported on the line where the comment opened. Inside a string, `//`, `/*` and `*/` are ordinary text.
+
+A first line starting with `#!` is skipped, so a script can run directly as `./script.zac` on systems that support it. Each prompt input counts as a first line, so the prompt ignores one too. `#` anywhere else is a compile error, `Unexpected '#'. Use // for comments.`, and stays reserved for later syntax.
+
+Rule references: **LEX-07, LEX-08, LEX-09**.
+
+### Names and keywords
 
 Names may contain English letters, digits and `_`, but cannot start with a digit. Capitalization matters: `score` and `Score` are different names. Non-ASCII text such as `茶` is allowed in strings, not in names.
 
-Use `//` for a comment lasting to the end of the line. Space, tab, carriage return and newline separate tokens. `/* ... */` comments are not supported. Error line numbers start at 1 and advance at each newline.
+Space, tab, carriage return, newline and comments separate tokens. Error line numbers start at 1 and advance at each newline, including newlines inside block comments and strings.
 
 These words belong to the language and cannot be ordinary variable names:
 
@@ -584,6 +601,7 @@ The main deliberate additions are:
 - **Field membership and deletion:** `hasField` and `delete`.
 - **HashMaps:** first-class maps, membership, length and deletion.
 - **Expression convenience:** a sole expression without `;` prints its answer, including in a file.
+- **More comment forms:** Go-style `/* ... */` block comments and a first-line `#!` shebang.
 - **Larger indexes:** long constant/local instructions and a growing value stack.
 - **Different tooling/runtime choices:** opt-in lint and trace flags, elapsed-time `clock()`, extra runtime-error text, and GC integrated with Go.
 
@@ -726,15 +744,15 @@ Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-a
 
 ## For maintainers: scope and test evidence
 
-This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test. It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
 
-The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping, and LEX-07 to LEX-09 cover the comment syntax added by [ADR 0008](adr/0008-add-block-comments-and-shebang.md), for 53 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
 
 Existing test entry points:
 
 | Area | Where to look |
 |---|---|
-| Source tokens and scanner-only interpolation | `TestScannerTokens`, `TestScannerKeywords`, `TestScannerInterpolation` |
+| Source tokens, comments and scanner-only interpolation | `TestScannerTokens`, `TestScannerKeywords`, `TestScannerInterpolation` |
 | Language behavior and actual CLI | Named cases in `TestCLI`; `testdata/smoke.zac` |
 | Functions, objects and wide indexes | `TestVMFunctionChunks`, `TestVMFunctionConstantWidths`, `TestVMClassPropertyConstantWidths` |
 | HashMaps and underlying tables | `TestVMHashMapMatchesGoMap`, `TestTableMatchesGoMap`, `TestTablePrimitiveKeys` |
