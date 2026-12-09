@@ -94,6 +94,29 @@ check(person.greet("Hey ") == "Hey Ada", "deletion reveals method");
 check(person.init("Ada") == person, "initializer returns instance");
 print "PASS classes, methods and fields";
 
+class Engine {
+  init(speed) { this.speed = speed; }
+  start() { return this.speed; }
+  setSpeed(speed) { this.speed = speed; return this; }
+}
+class Car {
+  delegate engine: Engine;
+  init(engine) { this.engine = engine; }
+  honk() { return "Beep"; }
+}
+var car = Car(Engine(7));
+var startEngine = car.start;
+check(car.start() == 7, "forwarded method uses the part");
+check(car.setSpeed(11) == car.engine, "return this returns the part");
+car.setSpeed(13);
+check(car.honk() == "Beep" and car.start() == 13, "separate calls keep the outer object");
+car.engine = Engine(17);
+check(startEngine() == 17, "saved forwarder uses replacement part");
+var rejectedPart = false;
+begin { car.engine = nil; } rescue { rejectedPart = true; }
+check(rejectedPart and car.start() == 17, "failed replacement preserves part");
+print "PASS method forwarding";
+
 var map = HashMap();
 check(len(map) == 0, "empty map");
 map[1] = 3;

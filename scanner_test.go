@@ -155,7 +155,8 @@ func TestScannerKeywords(t *testing.T) {
 	}{
 		{"and", TokenAnd}, {"class", TokenClass}, {"else", TokenElse}, {"false", TokenFalse},
 		{"for", TokenFor}, {"fun", TokenFun}, {"if", TokenIf}, {"nil", TokenNil},
-		{"or", TokenOr}, {"print", TokenPrint}, {"return", TokenReturn}, {"super", TokenSuper},
+		{"or", TokenOr}, {"print", TokenPrint}, {"return", TokenReturn}, {"super", TokenIdentifier},
+		{"delegate", TokenDelegate},
 		{"this", TokenThis}, {"true", TokenTrue}, {"var", TokenVar}, {"while", TokenWhile},
 	} {
 		t.Run(test.word, func(t *testing.T) {

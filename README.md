@@ -1,6 +1,6 @@
 # Zacscript
 
-The current interpreter supports user-defined functions, calls, recursion, return statements, class methods, `this`, initializers, bound-method values and HashMaps. See [Calls and functions](docs/functions.md) for examples, limits, GC integration, the [HashMap API](docs/functions.md#hashmaps), and the remaining closure/inheritance boundaries. Run a script with `go run . path/to/script.zac`, or use `go run .` for the line-oriented REPL.
+The current interpreter supports user-defined functions, calls, recursion, return statements, class methods, `this`, initializers, bound-method values, method forwarding with `delegate`, and HashMaps. See [Calls and functions](docs/functions.md) for examples, limits, GC integration, the [HashMap API](docs/functions.md#hashmaps), and the remaining closure/inheritance boundaries. Run a script with `go run . path/to/script.zac`, or use `go run .` for the line-oriented REPL.
 
 The [language guide](docs/language-specification.md) explains the current rules through small Zacscript examples and expected output. It also covers deliberate differences from Lox and unsupported features. Precise limits and test references appear at the end; rule identifiers support future test mapping, not a claim of complete coverage.
 
@@ -14,7 +14,7 @@ go test -race ./... -count=1
 go vet ./...
 ```
 
-`main_test.go` builds the real interpreter and runs source programs through its CLI, checking standard output, diagnostics and exit codes. It covers expressions, scope, control flow, functions, recursion, classes, methods, HashMaps and error recovery, including invalid programs and implementation limits. Other tests cover scanner tokens, bytecode encoding and execution, linting, hash-table behaviour and garbage collection. The race run checks the Go implementation for data races; it does not make a VM safe for concurrent interpreting callers.
+`main_test.go` builds the real interpreter and runs source programs through its CLI, checking standard output, diagnostics and exit codes. It covers expressions, scope, control flow, functions, recursion, classes, methods, forwarding with `delegate`, HashMaps and error recovery, including invalid programs and implementation limits. Other tests cover scanner tokens, bytecode encoding and execution, linting, hash-table behaviour and garbage collection. The race run checks the Go implementation for data races; it does not make a VM safe for concurrent interpreting callers.
 
 For a focused language check, run `go test -run '^TestCLI$' -v -count=1`. For statement coverage of the Go tests, run `go test ./... -count=1 -cover`; the CLI test builds a separate, uninstrumented interpreter, so that percentage does not include its subprocess execution. Benchmarks are separate from correctness tests; see [HashMap testing and benchmarks](docs/functions.md#testing-and-comparison-with-go).
 
@@ -30,7 +30,7 @@ Run the self-checking [Zacscript program](testdata/smoke.zac) through the actual
 go run . testdata/smoke.zac
 ```
 
-It checks values, arithmetic, scopes, control flow, functions, recursion, classes, initializers, saved methods, dynamic fields, HashMaps, error recovery and retry, plus retained object graphs under string-allocation pressure. Success prints six `PASS` sections, the check count, and `ALL CHECKS PASSED`. A failed assertion prints its label and raises an unhandled runtime error, making the process fail.
+It checks values, arithmetic, scopes, control flow, functions, recursion, classes, initializers, saved methods, forwarding and replacement parts, dynamic fields, HashMaps, error recovery and retry, plus retained object graphs under string-allocation pressure. Success prints seven `PASS` sections, the check count, and `ALL CHECKS PASSED`. A failed assertion prints its label and raises an unhandled runtime error, making the process fail.
 
 `go test ./...` also runs this file through a freshly built CLI and checks its exact output, empty stderr and successful exit status. This is a broad smoke test, not proof of every edge case: the Go tests separately cover compiler/bytecode limits, malformed inputs, CLI errors, REPL reuse, GC reclamation and the experimental concurrent collector. Closures and inheritance are not implemented or tested by this script.
 

@@ -33,6 +33,9 @@ type parser struct {
 	panicMode        bool
 	firstConditional Token
 	classDepth       int
+	// Only straight-line class bindings in this compilation are trusted.
+	// Calls and global writes invalidate them; no stale REPL state is retained.
+	knownClasses map[string]*ObjClass
 }
 
 // Function-local state must not leak across nested declarations. Scanner and
@@ -106,7 +109,7 @@ func ruleFor(kind TokenType) parseRule {
 func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	vm.compiling = chunk
 	defer func() { vm.compiling = nil }()
-	p := parser{functionCompiler: &functionCompiler{chunk: chunk}, scanner: NewScanner(source), vm: vm, lint: lint}
+	p := parser{functionCompiler: &functionCompiler{chunk: chunk}, scanner: NewScanner(source), vm: vm, lint: lint, knownClasses: make(map[string]*ObjClass)}
 	p.advance()
 	if p.current.Type == TokenEOF {
 		p.advance()
@@ -175,7 +178,7 @@ func (p *parser) funDeclaration() {
 }
 
 func (p *parser) functionBody(name Token, method bool) {
-	function := &ObjFunction{chunk: Chunk{globals: &p.vm.globals}}
+	function := &ObjFunction{chunk: Chunk{globals: &p.vm.globals}, initializer: method && name.Lexeme == "init"}
 	// Publish the function in its enclosing chunk before allocating its name
 	// or body strings, so stress GC sees the entire compiler chain.
 	if err := p.chunk.WriteConstant(Value{kind: functionKind, function: function}, name.Line); err != nil {
@@ -300,19 +303,125 @@ func (p *parser) classDeclaration() {
 	p.namedVariable(name, false)
 	p.classDepth++
 	defer func() { p.classDepth-- }()
+	var delegates []delegateSpec
+	methods := make(map[string]bool)
+	listed := make(map[string]string)
+	shape := &ObjClass{name: StringValue(name.Lexeme).object}
+	known := p.function == nil && p.scopeDepth == 0
 	for !p.panicMode && p.current.Type != TokenRightBrace && p.current.Type != TokenEOF {
+		if p.match(TokenDelegate) {
+			spec := p.delegateDeclaration(name)
+			target := p.knownClasses[spec.typeName]
+			if known && target != nil {
+				for _, method := range spec.methods {
+					if target.resolve(method).depth < 0 {
+						p.ruleError(name, fmt.Sprintf("%s forwards %s to %s, but %s has no method %s.", name.Lexeme, method, spec.field, spec.typeName, method))
+					}
+				}
+				shape.delegates = append(shape.delegates, classDelegate{delegateSpec: spec, class: target})
+			} else {
+				known = false
+			}
+			for _, d := range delegates {
+				if d.field == spec.field {
+					p.ruleError(name, "Duplicate delegate field '"+spec.field+"'.")
+				}
+			}
+			for _, method := range spec.methods {
+				if previous, ok := listed[method]; ok && previous != spec.field {
+					p.ruleError(name, fmt.Sprintf("%s lists %s for both %s and %s.", name.Lexeme, method, previous, spec.field))
+				}
+				listed[method] = spec.field
+			}
+			delegates = append(delegates, spec)
+			continue
+		}
 		p.consume(TokenIdentifier, "Expect method name.")
 		if p.panicMode {
 			break
 		}
 		method := p.previous
+		methods[method.Lexeme] = true
+		shape.methods.Set(StringValue(method.Lexeme), Value{})
 		p.functionBody(method, true)
 		if !p.panicMode {
 			p.emitNameInstruction(OpMethod, OpMethodLong, method)
 		}
 	}
 	p.consume(TokenRightBrace, "Expect '}' after class body.")
+	if len(delegates) > 0 && !methods["init"] {
+		p.ruleError(name, fmt.Sprintf("%s must define init to set %s.", name.Lexeme, delegates[0].field))
+	}
+	for _, d := range delegates {
+		for _, method := range d.methods {
+			if methods[method] && method != "init" { // a listed init is already reported
+				p.ruleError(name, fmt.Sprintf("%s defines %s itself, so %s's list cannot name %s.", name.Lexeme, method, d.field, method))
+			}
+		}
+	}
+	if known && !p.hadError {
+		p.knownClasses[name.Lexeme] = shape
+	}
+	p.chunk.Write(OpEndClass, name.Line)
 	p.chunk.Write(OpPop, name.Line)
+}
+
+func (p *parser) delegateDeclaration(class Token) delegateSpec {
+	p.consume(TokenIdentifier, "Expect delegate field name.")
+	field := p.previous
+	p.consume(TokenColon, "Expect ':' and a class name after delegate field.")
+	p.consume(TokenIdentifier, "Expect a class name after ':'.")
+	typeName := p.previous
+	spec := delegateSpec{field: field.Lexeme, typeName: typeName.Lexeme}
+	if typeName.Lexeme == class.Lexeme {
+		p.ruleError(typeName, class.Lexeme+" cannot delegate to itself.")
+	}
+	if p.match(TokenLeftParen) {
+		for !p.panicMode {
+			p.consume(TokenIdentifier, "Expect a method name in delegate list.")
+			if p.panicMode {
+				break
+			}
+			method := p.previous
+			if method.Lexeme == "init" {
+				p.ruleError(method, "init cannot be forwarded.")
+			}
+			for _, previous := range spec.methods {
+				if previous == method.Lexeme {
+					p.ruleError(method, "Duplicate method in delegate list.")
+				}
+			}
+			spec.methods = append(spec.methods, method.Lexeme)
+			if !p.match(TokenComma) {
+				break
+			}
+		}
+		p.consume(TokenRightParen, "Expect ')' after delegate methods.")
+	}
+	p.consume(TokenSemicolon, "Expect ';' after delegate declaration.")
+	if p.panicMode {
+		// Skip only this declaration, so the rest of the class body is still
+		// parsed as methods instead of as top-level statements.
+		for p.previous.Type != TokenSemicolon && p.current.Type != TokenRightBrace && p.current.Type != TokenEOF {
+			p.advance()
+		}
+		p.panicMode = false
+		return spec
+	}
+	p.namedVariable(typeName, false)
+	index := len(p.chunk.delegates)
+	if index > maxLongOperand {
+		p.errorAt(field, "Too many delegate declarations.")
+		return spec
+	}
+	p.chunk.delegates = append(p.chunk.delegates, spec)
+	if index <= 255 {
+		p.chunk.Write(OpDelegate, field.Line)
+		p.chunk.Write(byte(index), field.Line)
+	} else {
+		p.chunk.writeLongInstruction(OpDelegateLong, index, field.Line)
+	}
+	return spec
 }
 
 func (p *parser) emitNameInstruction(short, long byte, name Token) {
@@ -737,6 +846,17 @@ func (p *parser) errorAt(token Token, message string) {
 	fmt.Fprintf(os.Stderr, "[line %d] Error%s: %s\n", token.Line, location, message)
 }
 
+// ruleError reports a rule broken by code that parsed correctly. Parsing
+// continues without synchronizing, so the rest of the declaration is read
+// normally and does not produce follow-on syntax errors.
+func (p *parser) ruleError(token Token, message string) {
+	if p.panicMode {
+		return
+	}
+	p.errorAt(token, message)
+	p.panicMode = false
+}
+
 func (p *parser) parsePrecedence(minimum precedence) {
 	if p.panicMode {
 		return
@@ -847,6 +967,11 @@ func (p *parser) resolveLocal(name Token) int {
 }
 
 func (p *parser) emitGlobal(opcode byte, name Token) {
+	if opcode == OpDefineGlobal {
+		delete(p.knownClasses, name.Lexeme)
+	} else if opcode == OpSetGlobal {
+		clear(p.knownClasses)
+	}
 	id, ok := p.vm.globals.intern(name.Lexeme)
 	if !ok {
 		p.errorAt(name, "Too many global names.")
@@ -910,6 +1035,7 @@ func (p *parser) call() {
 }
 
 func (p *parser) argumentList() int {
+	clear(p.knownClasses) // A call can rebind any global class name.
 	count := 0
 	if p.current.Type != TokenRightParen {
 		for {

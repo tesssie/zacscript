@@ -11,7 +11,7 @@ import (
 func main() {
 	flags := flag.NewFlagSet("zacscript", flag.ContinueOnError)
 	trace := flags.Bool("trace", false, "show the stack and each instruction before execution")
-	lint := flags.Bool("lint", false, "warn about undefined globals in script files")
+	lint := flags.Bool("lint", false, "warn about undefined globals and ambiguous forwarding in script files")
 	flags.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: zacscript [-trace] [-lint] [path]")
 	}

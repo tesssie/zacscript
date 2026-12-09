@@ -1,6 +1,6 @@
 # Add delegation
 
-**Status** Proposed
+**Status** Implemented (phase 1); phase 2 remains proposed
 
 ## Introduction
 
@@ -10,7 +10,7 @@ Context explains why Zacscript needs this and how delegation differs from forwar
 
 ## Context
 
-Classes today have methods and dynamic fields, but no way to reuse another class's behavior. Inheritance is not implemented, and `super` is a reserved word with no meaning. To give a `Car` an engine's behavior, a program writes one forwarding method per call:
+Before this change, classes had methods and dynamic fields, but no automatic way to reuse another class's behavior. Inheritance was not implemented, and `super` was a reserved word with no meaning. To give a `Car` an engine's behavior, a program wrote one forwarding method per call:
 
 ```text
 class Car {
@@ -216,7 +216,7 @@ print car.fly();    // runtime error: Car delegates fly to engine, but Engine ha
 print car.hp;       // runtime error: Undefined property 'hp'. Car forwards only methods to engine; use engine.hp.
 ```
 
-`delegate engine: Engine;` declares that the `engine` field of every `Car` holds an `Engine` instance, and that `Car` forwards to it any method call it cannot answer itself. A class may declare several delegates. With a method list, as in `delegate engine: Engine (start, stop);`, `Car` forwards only the listed methods (see "Method lists").
+`delegate engine: Engine;` declares that the `engine` field of every `Car` holds an instance supplying Engine's required method names, and that `Car` forwards those names when it cannot answer them itself. The instance may belong to another class. A class may declare several delegates. With a method list, as in `delegate engine: Engine (start, stop);`, `Car` forwards only the listed methods (see "Method lists").
 
 ### This is forwarding
 
@@ -224,7 +224,15 @@ Inside a forwarded method, `this` is the delegate, not the original object. Insi
 
 The consequence is that a delegate cannot call back into the outer class's methods. An `Engine` method cannot reach `Car.honk()` unless the car hands it a reference explicitly, as an argument or a field. The keyword stays `delegate`, because it describes what the programmer does, which is hand the job to a part. The ADR uses "forward" for the mechanism.
 
-The same holds for return values. If `Engine.setSpeed` ends with `return this;` so calls can be chained, `car.setSpeed(5)` returns the engine, not the car, and `car.setSpeed(5).honk()` fails with `Undefined property 'honk'.` This is the "self problem" of forwarding, and Go embedding, Kotlin's `by` and Ruby's `Forwardable` share it. A class that wants chaining defines the method itself and returns `this`:
+The same holds for return values. If `Engine.setSpeed` ends with `return this;`, `car.setSpeed(5)` returns the engine, not the car, and `car.setSpeed(5).honk()` fails with `Undefined property 'honk'.` Forwarding does not rewrite return values or ban chaining. The simplest way to keep working with the car is to make separate calls:
+
+```text
+var car = Car(Engine());
+car.setSpeed(5);
+car.honk();
+```
+
+Variables keep the existing syntax, with no `: Car` annotation or inferred fixed type. This chained-call error remains a runtime error in phase 1. A class that wants chaining defines the method itself and returns `this`:
 
 ```text
 class Car {
@@ -234,6 +242,7 @@ class Car {
   honk() { return "Beep"; }
 }
 
+var car = Car(Engine());
 print car.setSpeed(5).honk();  // Beep
 ```
 
@@ -245,7 +254,7 @@ Only methods are forwarded. Reading `car.hp`, where `hp` is a field of the engin
 Undefined property 'hp'. Car forwards only methods to engine; use engine.hp.
 ```
 
-The hint appears when some delegate has a field with that name. Otherwise the error is the usual `Undefined property 'hp'.`
+The hint appears when a direct delegate has a field with that name. Otherwise the missing-name diagnostic identifies the delegates that do not promise that method, as for `car.fly()` above.
 
 Forwarding field reads would hide a silent split. Zacscript creates a field on assignment, so `car.hp = 400` would create a field on the car while `car.engine.hp` stays 300. A forwarded read would return 300 before that assignment and 400 after it, from two different objects, with no error. Forwarding writes as well would change the meaning of every assignment to a missing field.
 
@@ -411,7 +420,7 @@ The list has costs. Each list must be kept up to date by hand, and the language 
 
 A forwarded call pushes no call frame, so a loop would hang the program instead of ending in a stack overflow. Two rules keep every lookup finite.
 
-**A class cannot name itself.** `class Node { delegate child: Node; }` is a compile error: `Node cannot delegate to itself.` This is the only loop the declared classes can form. A class's name is bound before its body runs, but every other delegate type must already exist, with its delegates fixed, so no earlier class can point back to the one being declared. A class redefined in the REPL is a new class object, and older classes keep pointing at the old one, so a redefinition cannot close a loop either. The check needs only the class name and the delegate type name, so it is exact and needs no runtime safety net.
+**A class cannot name itself.** `class Node { delegate child: Node; }` is a compile error: `Node cannot delegate to itself.` A class's name is bound before its body runs, but every other delegate type must already exist, with its delegates fixed. A class redefined in the REPL is a new class object, and older classes keep pointing at the old one. The compiler rejects a self-reference by name; the VM also checks class identity when it installs a delegate.
 
 **A part cannot lead back to its holder.** The method check accepts any object with the right methods, and a class that forwards a method counts as having it. So `car.engine = car;` passes the method check, because `Car` answers `start` by forwarding it, and `car.start()` would then loop forever. The same loop can run across objects:
 
@@ -427,18 +436,18 @@ car.engine = car;        // same error
 
 When a delegate field is assigned, the VM follows the new part's delegate fields, and their delegate fields in turn, and rejects the assignment if they reach the object being changed. The field keeps its old part. Fields that are not set yet are skipped. Every delegate assignment is checked, and delegate fields cannot be deleted or set to nil, so no loop can form and every lookup ends. The walk visits each reachable part once, usually one or two objects.
 
-A function stored in a field that calls back into the car is ordinary recursion. It pushes call frames and ends with the usual stack overflow error.
+A function stored in a field that calls back into the car is ordinary recursion and ends with the usual stack overflow error. A saved forwarder stored in a part's field can recurse without entering a function body, so dispatch also has a recursion limit. Both failures can be rescued.
 
 ### The delegate field is always a valid object
 
-A delegate field must hold an instance of its declared class. The VM enforces this in four places:
+A delegate field must hold an instance whose class provides its required methods. The VM enforces this in four places:
 
-- **Assignment.** `this.engine = "V8";` and `car["engine"] = nil;` fail with `Field 'engine' expects Engine, got str.` An instance whose class lacks a required method fails too: `Field 'engine' expects Engine, but Radio has no method start.` So does an assignment that would create a loop (see "No forwarding loops"). Once `init` returns, a delegate is never `nil`.
+- **Assignment.** `this.engine = "V8";` fails with `Field 'engine' expects Engine, got str.` Assigning `nil` reports `got nil` instead. An instance whose class lacks a required method fails too: `Field 'engine' expects Engine, but Radio has no method start.` So does an assignment that would create a loop (see "No forwarding loops"). Once `init` returns, a delegate is never `nil`.
 - **Construction.** When an initializer returns, every delegate field must be set: `Car() must set engine before returning.` A class with delegates must define `init`, because nothing else could set them. Without one, the compiler reports `Car must define init to set engine.` at the class's closing brace.
 - **Unset delegates.** Before `init` sets `engine`, a forwarded call such as `this.start()` fails with `Car's engine is not set yet.` The same error covers an object leaked from an `init` that failed, for example one stored in a global before `init` raised and a `rescue` caught the error. Such an object can keep unset delegates, but a forwarded call on it fails with this named error instead of reaching `nil`.
 - **Deletion.** `delete(car, "engine")` fails with `Cannot delete delegate field 'engine'.`
 
-The check is on methods, not on the exact class, because Zacscript has no inheritance or interfaces that would let another class stand in for `Engine`. An object passes when its class has every method `Engine` answers, defined or forwarded, other than `init`. With a list, as in `delegate engine: Engine (start, stop);`, it needs only `start` and `stop`. Only method names are checked, as with method lists, so a `start` with the wrong number of parameters fails when it is called.
+The check is on methods, not on the exact class. An object passes when its class unambiguously answers every callable method of `Engine`, defined or forwarded, other than `init`. A name already ambiguous in the declared contract remains a lookup error; it does not prevent using unrelated methods. With a list, only the listed callable methods are required. Only method names are checked, so a `start` with the wrong number of parameters fails when it is called. An instance field cannot supply a missing class method for this assignment check, although it can shadow an existing method when called.
 
 ```text
 class ElectricEngine {
@@ -456,7 +465,7 @@ print car.start();           // Electric running
 car.engine = Radio();        // runtime error: Field 'engine' expects Engine, but Radio has no method start.
 ```
 
-A class's methods are fixed once its declaration runs, so the VM checks each pair of classes once and remembers the answer. Go checks embedded interfaces the same way, by method names, at compile time. Type names in errors follow the verification ADR: `num`, `str`, `bool`, `nil`, `fun`, `map`, `class`, or a class name for an instance.
+A class's methods are fixed once its declaration runs, so each delegate caches compatibility results by actual class. Go's interface checks also compare method signatures; this phase checks names only. Type names in errors are `num`, `str`, `bool`, `nil`, `fun`, `map`, `class`, or a class name for an instance.
 
 ### A delegate must declare its type
 
@@ -479,7 +488,7 @@ The last two need the receiver's class, and they need to know that no own field 
 1. **This ADR alone.** Syntax, forwarding, method lists, the lookup rules, the self-delegation, missing-`init` and method list compile errors, every runtime check, and the `-lint` warnings.
 2. **With verification.** Missing and ambiguous calls on a known, closed receiver class become compile errors.
 
-The compiler knows classes by name, in a table that persists across REPL inputs. After a class is redefined in the REPL, the table can hold its old shape, so lint warnings and phase 2 errors can check against the old version. This ADR accepts that limit. The VM's method check and lookup use the class objects themselves, so what a program does at runtime stays correct.
+The compiler remembers only earlier, straight-line top-level class declarations in the current compilation. Calls and global writes invalidate this information, and it is not retained across REPL inputs. If the compiler cannot establish the target class, the VM checks listed names when the declaration executes. This avoids rejecting valid programs based on stale class names. With `-lint`, ambiguous names are reported when the class declaration executes, before any call reaches the conflict, using the actual class objects.
 
 ### No inheritance, and `super` is no longer reserved
 
@@ -493,19 +502,19 @@ The VM resolves a method call in `invoke` and a method read in the `OP_GET_PROPE
 
 1. **Scanner.** Add a `delegate` keyword token. `delegate` becomes a reserved word, so a variable named `delegate` stops compiling. Remove the `super` keyword token, so `super` scans as an ordinary identifier.
 2. **Class body.** In `classDeclaration`, accept any number of `delegate name: Type;` and `delegate name: Type (a, b);` declarations alongside methods.
-  - Compile each as a read of `Type` followed by a new `OP_DELEGATE` instruction, with the field name and the method list, if any, as constant operands and a long form like `OP_METHOD_LONG`.
+  - Compile each as a read of `Type` followed by `OP_DELEGATE`, whose operand indexes a declaration descriptor in the chunk. The descriptor holds the field name, type name and optional list. `OP_DELEGATE_LONG` uses a 24-bit index.
   - When it reads a delegate, the compiler rejects a type that names the class being declared.
   - At the class's closing brace, the compiler rejects a class with delegates but no `init`, and a list that names a method the class defines. Both need the whole body, because methods can come after the delegate.
   - The VM pops the type, checks it is a class, checks that every listed name exists in it, and appends `{field, class, list}` to the class under construction.
-3. **Class shapes.** The compiler records each class's method names, delegate type names and method lists in a persistent table. It uses the table for the method list checks, the `-lint` ambiguity warning and, with verification, the missing-method and ambiguity compile errors. After a REPL redefinition the table can be out of date (see "What the compiler can reject").
-4. **Class objects.** Add an ordered `delegates` list and a lazily filled resolution cache to `ObjClass`. The string collector traces the field names, delegate classes and cached method names.
+3. **Class shapes.** Keep conservative, per-compilation class shapes for listed-name checks, as described above. `OP_END_CLASS` enables the resolution cache and emits ambiguity warnings when `-lint` is enabled.
+4. **Class objects.** Store an ordered `delegates` list and a lazily filled resolution cache on `ObjClass`. Metadata names and cache keys are Go strings. The string collector traverses delegate classes and compatibility-cache classes, preserving their managed strings.
 5. **One lookup helper.** Replace the separate class-method lookups in `invoke`, the property read path and `OP_INVOKE_INDEX` with one helper.
   - It searches level by level through the declared classes, skipping delegates whose list leaves the name out, and returns one of: the direct delegate to call, an ambiguity error, a missing-method error, or a missing-field error with the forwarding or method list hint. The result is cached per class.
   - At call time it reads the chosen delegate field. An unset field fails with `Car's engine is not set yet.` Otherwise it makes an ordinary call on the stored part, which checks the part's own fields, then its class's methods, then its own delegates.
   - `invoke` replaces the receiver slot on the stack with the part at each hop, so `this` is bound to the object that owns the method.
-  - A forwarded method read returns a bound forwarder that holds the car and the method name. Calling it repeats the forwarding from the car. The collector traces both.
+  - A forwarded method read returns a bound forwarder that holds the car and the method name. Calling it repeats the forwarding from the car. The collector traces the receiver; the method name is a Go string.
 6. **Field checks.** In the property and index set paths, check that the stored object's class has every method the delegate requires, and cache the answer per pair of classes. Then walk the new part's delegate fields and reject the assignment if they reach the object being changed. When an initializer returns, check that every delegate field is set. `delete` refuses delegate fields.
-7. **Disassembly.** Print `OP_DELEGATE` like `OP_METHOD`.
+7. **Disassembly.** Print each delegate's descriptor and `OP_END_CLASS`.
 
 All of these runtime failures are ordinary runtime errors, so `begin`/`rescue` can handle them.
 
@@ -533,7 +542,7 @@ All of these runtime failures are ordinary runtime errors, so `begin`/`rescue` c
 | Listing `init` | `init cannot be forwarded.` (compile error) |
 | Empty list | `Expect a method name in delegate list.` (compile error) |
 
-With several delegates, the "no method" error lists every delegate, as in `Car delegates fly to engine and motor, but neither has method fly.` With several unset delegates, the missing-`init` error names them all, as in `Car must define init to set engine and radio.`
+With several delegates, the "no method" error lists every delegate, as in `Car delegates fly to engine and motor, but none has method fly.` Missing-initializer and unset-field errors name the first delegate that needs attention.
 
 ## Alternatives and tradeoffs
 
@@ -552,15 +561,15 @@ With several delegates, the "no method" error lists every delegate, as in `Car d
 
 ## Consequences
 
-Classes can reuse behavior from several parts without forwarding boilerplate or a class hierarchy. Any object whose class has the required methods can fill a delegate, so parts and test doubles can be swapped, and a forwarded call runs the same code as calling the part directly. Every class with delegates needs an initializer that sets them, and delegate fields cannot be nil or deleted. Delegate fields must be read explicitly, as `car.engine.hp`. A class that lists its methods forwards only those, so methods added to a part later do not change it.
+Classes can reuse behavior from several parts without forwarding boilerplate or a class hierarchy. Any object whose class has the required methods can fill a delegate, so parts and test doubles can be swapped, and a forwarded call runs the same code as calling the selected part directly. Every class with delegates needs an initializer that sets them, and delegate fields cannot be nil or deleted. Delegate fields must be read explicitly, as `car.engine.hp`. A class that lists its methods forwards only those, so methods added to a part later do not change it.
 
-A delegate cannot call back into its outer object, and a part's method that returns `this` returns the part. If `Engine.setSpeed` returns `this`, `car.setSpeed(5).honk()` fails, because `car.setSpeed(5)` is the engine. This is the "self problem" of forwarding, which Go embedding, Kotlin's `by` and Ruby's `Forwardable` share. A class that wants chaining defines the method itself and returns `this`.
+A delegate needs an explicit reference to call back into its outer object, and a part's method that returns `this` returns the part. If `Engine.setSpeed` returns `this`, `car.setSpeed(5).honk()` fails because `honk` is called on the engine. Use separate calls, `car.setSpeed(5); car.honk();`, or define a Car wrapper that returns `this`. No return values are automatically replaced, and chaining remains legal.
 
-Calls the class answers itself cost the same as today. A forwarded call costs one cached lookup and one own-field check for each part it passes through, and each delegate assignment walks the new part's delegates to rule out a loop. `delegate` becomes a reserved word, and `super` stops being one. Compile-time rejection of missing and ambiguous calls waits for verification, and until then those failures are runtime errors. In the REPL, those compile-time checks and lint can use an out-of-date class shape after a redefinition.
+Calls the class answers itself use the existing field-first lookup. A forwarded call adds a cached route lookup per hop, and each delegate assignment walks the new part's delegates to rule out a loop. `delegate` becomes reserved and `super` becomes an ordinary name. Missing and ambiguous calls remain runtime errors until verification provides sound receiver information. No variable annotations, fixed inferred types or closed classes are added here.
 
 ## Verification
 
-Add `TestCLI` rows covering:
+The source-level contract is exercised through `TestDelegationCLI`, with REPL reuse in `TestVMDelegationAcrossInputs`, wide operands in `TestVMDelegateOperandWidths`, and collector stress in `TestVMGCDelegates`. The validation scope includes:
 
 - **Forwarding.**
   - Forwarded calls and computed forwarded calls.
@@ -602,36 +611,24 @@ Add `TestCLI` rows covering:
 - **Errors.** Each remaining runtime error in the table, including `rescue` handling a forwarded failure.
 - **Garbage collection.** A stress run with delegate classes, cached resolutions, saved forwarded methods, and delegate fields retained only through a delegating object.
 
-Add a delegation section to `testdata/smoke.zac`, a disassembly example for `OP_DELEGATE`, and rule identifiers in a new OBJ-06 to OBJ-10 range of the language guide.
+`testdata/smoke.zac` includes forwarding, unchanged return identity, separate calls, saved-method replacement and failed-assignment preservation. `ExampleDisassembleChunk_delegates` shows both operand widths. The language guide assigns rules OBJ-06 to OBJ-10 to forwarding. The full test suite, race checks and `go vet` pass for phase 1.
 
-## Size
+## Implementation scope
 
-Phase 1 is about 310 lines of Go:
+Phase 1 changes the scanner, class compiler, bytecode, method dispatch, property assignment and deletion, and string-collector roots. `delegation.go` owns declared-method resolution, structural method checks, cycle checks and forwarding diagnostics. No separate type checker or variable annotations are introduced.
 
-| Area | Lines |
-| --- | --- |
-| Scanner | 6 |
-| Class-body parsing, self-delegation and closing-brace checks | 35 |
-| Class shape table | 25 |
-| `OP_DELEGATE` | 20 |
-| Level-by-level lookup, ordinary call on the part, ambiguity and cache | 80 |
-| Saved methods that look up the part on each call | 15 |
-| Field method check, loop check, construction, unset and delete checks | 75 |
-| Lint warning, GC and disassembly | 15 |
-| Method lists: parsing, checks and lookup | 40 |
-
-Tests add about 210 lines, and the guide about 100, for roughly three to four days of work. Phase 2's compile-time checks are part of the verification work.
+Phase 2's receiver-aware compile-time checks remain part of the verification proposal. Forwarding does not depend on accepting that proposal.
 
 ## Open questions
 
-1. **Where types are required.** Should types be required everywhere, as in Go, or only at delegation boundaries? This plan requires them only on delegate fields. The [verification ADR](0010-add-verification.md) asks the same question for the whole language, and both should share one answer.
+1. **Where types are required.** For phase 2, should types be required everywhere, as in Go, or only at delegation boundaries? The [verification ADR](0010-add-verification.md) asks the same question for the whole language, and both should share one answer.
 
-   A type tells the compiler and the VM what kind of value a name holds, such as `Engine` in `delegate engine: Engine;`. A delegation boundary is a place where a class hands work to a part: the delegate field itself and, in the verification ADR, the parameters and return values of methods reached through a delegate.
+   Phase 1 requires a class name only on delegate declarations. It supplies the promised method names; it does not fix a variable's type. `var car = Car(Engine());` stays valid, and no variable, parameter or return annotation syntax is added here. Any broader typing policy belongs to the verification ADR.
 
-  - **Types everywhere, as in Go.** Every variable, parameter and field needs a type. The benefit is that the compiler knows almost every value's type, so it can reject mistakes such as `car.fly()` or `pay("ten")` before the program runs, anywhere in the code. The cost is that every existing program, test and guide example stops compiling until someone adds types, and classes lose dynamic fields, computed field names and `delete`, because each class must declare its fields up front.
-  - **Types only at delegation boundaries, as this plan proposes.** Only delegate fields need a type, and other types are optional. The benefit is that existing programs keep working unchanged, while the place where a wrong object is hardest to trace, a part that receives forwarded calls, is always checked. The cost is that code without types gets fewer compile-time checks, so most mistakes there still appear only when the line runs.
+  - **Static types throughout the language.** Go can infer local variable types, so static typing does not require annotations on every variable. A similar system could catch more call mistakes before execution, but would need rules for reassignment, dynamic fields and computed access. This ADR does not introduce that system.
+  - **Class contracts on delegate fields only.** The current choice keeps variables dynamic and catches incompatible parts when assigned. Missing or ambiguous calls still fail at runtime. Structural compatibility checks method names, not signatures or return types.
 
-   The two ADRs need the same answer because delegation's compile-time errors for missing and ambiguous calls depend on verification knowing the receiver's class. With types everywhere, those errors work everywhere. With types only at boundaries, they work only where a program writes types.
+   Phase 2 needs sound information about a call's receiver and its fields. Whether that information comes from annotations, inference or another restriction is a separate decision; it is not needed for phase 1.
 
 1. **An optional method list.** Should a delegate be able to name the methods it forwards, as in `delegate engine: Engine (start, stop);`?
 

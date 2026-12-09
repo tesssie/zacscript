@@ -33,6 +33,8 @@ type VM struct {
 	stringBytes    uint64 // Estimated managed object and payload bytes, not Go heap usage.
 	nextGC         uint64
 	stressGC       bool
+	lintDelegates  bool
+	dispatchDepth  int
 	// Internal opt-in experiment. Set before the VM's first allocation;
 	// nil retains the synchronous collector and its allocation layout.
 	concurrent *concurrentCollector
@@ -112,6 +114,7 @@ func (vm *VM) Interpret(source string) InterpretResult {
 }
 
 func (vm *VM) interpretSource(source string, lint *globalLint) InterpretResult {
+	vm.lintDelegates = lint != nil
 	// The previous execution is no longer active, including after an error.
 	vm.Chunk = nil
 	vm.truncateStack(0)
@@ -225,6 +228,54 @@ func (vm *VM) run() InterpretResult {
 				name = vm.intern(name.object.text, false)
 			}
 			vm.push(ClassValue(name.object))
+		case OpDelegate, OpDelegateLong:
+			width := 1
+			if instruction == OpDelegateLong {
+				width = 3
+			}
+			index, ok := vm.Chunk.readOperand(vm.IP, width)
+			if !ok || index >= len(vm.Chunk.delegates) || available < 2 {
+				return InterpretRuntimeError
+			}
+			vm.IP += width
+			spec := vm.Chunk.delegates[index]
+			target := vm.pop()
+			outer := vm.Stack[vm.StackTop-1]
+			if outer.kind != classKind || outer.class == nil {
+				return InterpretRuntimeError
+			}
+			if target.kind != classKind || target.class == nil {
+				errorMessage = fmt.Sprintf("Delegate type '%s' must be a class.", spec.typeName)
+				break
+			}
+			if target.class == outer.class {
+				errorMessage = outer.class.name.text + " cannot delegate to itself."
+				break
+			}
+			for _, name := range spec.methods {
+				r := target.class.resolve(name)
+				if r.depth < 0 {
+					errorMessage = fmt.Sprintf("%s forwards %s to %s, but %s has no method %s.", outer.class.name.text, name, spec.field, spec.typeName, name)
+					break
+				}
+			}
+			if errorMessage == "" {
+				outer.class.delegates = append(outer.class.delegates, classDelegate{delegateSpec: spec, class: target.class})
+			}
+		case OpEndClass:
+			if available < 1 || vm.Stack[vm.StackTop-1].kind != classKind {
+				return InterpretRuntimeError
+			}
+			class := vm.Stack[vm.StackTop-1].class
+			class.resolutions = make(map[string]methodResolution)
+			if vm.lintDelegates && len(class.delegates) > 0 {
+				for _, name := range class.methodNames() {
+					if r := class.resolve(name); len(r.paths) > 1 {
+						line, _ := vm.Chunk.GetLine(vm.IP - 1)
+						fmt.Fprintf(os.Stderr, "[line %d] Warning: %s\n", line, class.ambiguity(name, r.paths))
+					}
+				}
+			}
 		case OpMethod, OpMethodLong, OpInvoke, OpInvokeLong, OpInvokeIndex:
 			var name Value
 			indexed := instruction == OpInvokeIndex
@@ -365,22 +416,14 @@ func (vm *VM) run() InterpretResult {
 			var result Value
 			if set {
 				result = vm.Stack[vm.StackTop-1]
-				receiver.instance.fields.set(name, result, name.object.hash)
+				errorMessage = receiver.instance.setField(name, result)
+				if errorMessage != "" {
+					break
+				}
 			} else {
-				var found bool
-				result, found = receiver.instance.fields.Get(name)
-				if !found {
-					method, exists := receiver.instance.class.methods.Get(name)
-					if !exists {
-						errorMessage = fmt.Sprintf("Undefined property '%s'.", name.object.text)
-						break
-					}
-					if method.kind != functionKind || method.function == nil {
-						return InterpretRuntimeError
-					}
-					result = Value{kind: boundMethodKind, boundMethod: &ObjBoundMethod{
-						receiver: receiver.instance, method: method.function,
-					}}
+				result, errorMessage = receiver.instance.getProperty(name)
+				if errorMessage != "" {
+					break
 				}
 				if result.kind == stringKind {
 					// Caller-owned instances may contain noncanonical strings.
@@ -550,6 +593,12 @@ func (vm *VM) run() InterpretResult {
 				return InterpretRuntimeError
 			}
 			if instruction == OpReturn && frame.function != nil {
+				if frame.function.initializer {
+					errorMessage = vm.Stack[frame.base].instance.checkInitialized()
+					if errorMessage != "" {
+						break
+					}
+				}
 				value := vm.pop()
 				vm.handlers = vm.handlers[:frame.handlerBase]
 				vm.truncateStack(frame.base)
@@ -608,6 +657,13 @@ func (vm *VM) callFunction(function *ObjFunction, count, slot int) string {
 }
 
 func (vm *VM) callValue(callee Value, count, slot int) string {
+	// A field may hold a saved forwarder back to itself. Bound this dispatch
+	// recursion too; it can occur without entering a bytecode call frame.
+	if vm.dispatchDepth >= maxCallFrames {
+		return "Stack overflow."
+	}
+	vm.dispatchDepth++
+	defer func() { vm.dispatchDepth-- }()
 	var result Value
 	switch callee.kind {
 	case functionKind:
@@ -617,6 +673,9 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 			return "Invalid bound method."
 		}
 		vm.Stack[slot] = Value{kind: instanceKind, instance: callee.boundMethod.receiver}
+		if callee.boundMethod.forwardName != "" {
+			return vm.invoke(StringValue(callee.boundMethod.forwardName), count, slot)
+		}
 		return vm.callFunction(callee.boundMethod.method, count, slot)
 	case classKind:
 		if callee.class == nil {
@@ -634,6 +693,9 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 		}
 		if count != 0 {
 			return fmt.Sprintf("Expected 0 arguments but got %d.", count)
+		}
+		if message := result.instance.checkInitialized(); message != "" {
+			return message
 		}
 	case nativeKind:
 		if callee.native == hashMapNative || callee.native == lenNative {
@@ -701,6 +763,9 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 		if callee.native == hasFieldNative {
 			_, found = receiver.instance.fields.Get(name)
 		} else {
+			if receiver.instance.class.delegateField(name.object.text) != nil {
+				return fmt.Sprintf("Cannot delete delegate field '%s'.", name.object.text)
+			}
 			found = receiver.instance.fields.Delete(name)
 		}
 		result = BoolValue(found)
@@ -720,19 +785,25 @@ func (vm *VM) invoke(name Value, count, slot int) string {
 	if name.kind != stringKind {
 		return "Field name must be a string."
 	}
-	// Fields shadow methods, including nil and other noncallable fields.
-	if field, found := receiver.instance.fields.Get(name); found {
-		vm.Stack[slot] = field
-		return vm.callValue(field, count, slot)
+	for {
+		// Fields shadow methods, including nil and other noncallable fields.
+		if field, found := receiver.instance.fields.Get(name); found {
+			vm.Stack[slot] = field
+			return vm.callValue(field, count, slot)
+		}
+		if method, found := receiver.instance.class.methods.Get(name); found {
+			if method.kind != functionKind {
+				return "Invalid method."
+			}
+			return vm.callFunction(method.function, count, slot)
+		}
+		part, message := receiver.instance.forwardingTarget(name)
+		if message != "" {
+			return message
+		}
+		receiver = Value{kind: instanceKind, instance: part}
+		vm.Stack[slot] = receiver
 	}
-	method, found := receiver.instance.class.methods.Get(name)
-	if !found {
-		return fmt.Sprintf("Undefined property '%s'.", name.object.text)
-	}
-	if method.kind != functionKind {
-		return "Invalid method."
-	}
-	return vm.callFunction(method.function, count, slot)
 }
 
 func (vm *VM) handleRuntimeError(message string) bool {

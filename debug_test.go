@@ -2,6 +2,20 @@ package main
 
 import "fmt"
 
+func ExampleDisassembleChunk_delegates() {
+	chunk := Chunk{delegates: []delegateSpec{{field: "engine", typeName: "Engine", methods: []string{"start"}}}}
+	chunk.Write(OpDelegate, 1)
+	chunk.Write(0, 1)
+	chunk.writeLongInstruction(OpDelegateLong, 0, 2)
+	chunk.Write(OpEndClass, 3)
+	DisassembleChunk(&chunk, "delegates")
+	// Output:
+	// == delegates ==
+	// 0000    1 OP_DELEGATE      0 engine: Engine [start]
+	// 0002    2 OP_DELEGATE_LONG 0 engine: Engine [start]
+	// 0006    3 OP_END_CLASS
+}
+
 func ExampleDisassembleChunk_methods() {
 	var chunk Chunk
 	chunk.AddConstant(StringValue("greet"))

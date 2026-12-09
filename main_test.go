@@ -12,6 +12,192 @@ import (
 	"time"
 )
 
+func TestDelegationCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	binary, script := filepath.Join(dir, "zacscript"), filepath.Join(dir, "forward.zac")
+	if output, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	const engine = `class Engine {
+		init(n) { this.speed = n; }
+		start() { return this.speed; }
+		setSpeed(n) { this.speed = n; return this; }
+	}`
+	const car = `class Car {
+		delegate engine: Engine;
+		init(e) { this.engine = e; }
+		honk() { return "Beep"; }
+	}`
+	for _, test := range []struct {
+		name, source, output, errorPart string
+		status                          int
+	}{
+		{"forwarding return identity and separate calls", engine + car + `
+			var car = Car(Engine(3));
+			print car.setSpeed(5) == car.engine;
+			car.setSpeed(7); print car.honk(); print car.start();
+			begin { car.setSpeed(9).honk(); } rescue { print "engine has no honk"; }
+			class Wrapped { delegate engine: Engine; init(e) { this.engine = e; }
+				setSpeed(n) { this.engine.setSpeed(n); return this; } honk() { return "wrapped"; } }
+			print Wrapped(Engine(1)).setSpeed(8).honk();`, "true\nBeep\n7\nengine has no honk\nwrapped\n", "", 0},
+		{"saved calls follow replacement and own fields", engine + car + `
+			var c = Car(Engine(3)); var saved = c.start; var indexed = c["st" + "art"];
+			class Electric { start() { return 17; } setSpeed(n) { return this; } extra() { return 99; } }
+			c.engine = Electric(); print saved(); print indexed(); print c["start"](); print saved;
+			fun fake() { return 23; } c.engine.start = fake; print c.start(); print c.engine.start(); print saved();
+			c.engine.start = nil; begin { c.start(); } rescue { print "not callable"; }
+			delete(c.engine, "start"); print c.start();
+			c.start = fake; print c.start(); delete(c, "start"); print c.start();
+			begin { c.extra(); } rescue { print "not promised"; }
+		`, "17\n17\n17\n<fn start>\n23\n23\n23\nnot callable\n17\n23\n17\nnot promised\n", "", 0},
+		{"method lists and structural replacements", engine + `
+			class Radio { start() { return 29; } play() { return 31; } }
+			class Car { delegate radio: Radio; delegate engine: Engine (start);
+				init(e, r) { this.engine = e; this.radio = r; } }
+			class Fake { start() { return 41; } }
+			var c = Car(Fake(), Radio()); print c.start(); print c.play();
+			begin { c.setSpeed(3); } rescue { print "filtered"; }
+			c.engine = Radio(); print c.start();
+		`, "41\n31\nfiltered\n29\n", "", 0},
+		{"nested lookup nearest wins and shared paths stay ambiguous", `
+			class Battery { charge() { return 7; } owner() { return this; } }
+			class Engine { delegate battery: Battery; init(b) { this.battery = b; } start() { return 11; } }
+			class Radio { charge() { return 13; } }
+			class Car { delegate engine: Engine (charge, owner); delegate radio: Radio; init(e,r) { this.engine=e; this.radio=r; } }
+			var b = Battery(); var e = Engine(b); var c=Car(e, Radio()); print c.charge(); print c.owner() == b;
+			class Shared { delegate left: Engine; delegate right: Engine; init(e) { this.left=e; this.right=e; } }
+			var shared = Shared(e); begin { shared.charge(); } rescue { print "two paths"; }
+			class Listed { delegate left: Engine (charge); delegate right: Engine; init(e) { this.left=e; this.right=e; } }
+			var listed = Listed(e); print listed.charge();
+			begin { listed.start(); } rescue { print "unexpected"; } // right still forwards start
+			class Filtered { delegate engine: Engine (start); init(e) { this.engine=e; } }
+			begin { Filtered(e).charge(); } rescue { print "deep filtered"; }
+		`, "13\ntrue\ntwo paths\n7\ndeep filtered\n", "", 0},
+		{"ambiguity stays local to the requested name", `
+			class Engine { start() { return 3; } rev() { return 5; } }
+			class Motor { start() { return 7; } }
+			class Car { delegate engine: Engine; delegate motor: Motor; init(e,m) { this.engine=e; this.motor=m; } }
+			var c=Car(Engine(),Motor()); print c.rev();
+			begin { c.start(); } rescue { print "ambiguous"; }
+			begin { c["st"+"art"](); } rescue { print "computed ambiguous"; }
+			print c.motor.start(); c.start=c.engine.start; print c.start(); delete(c,"start");
+			class Fleet { delegate car: Car; init(c) { this.car=c; } }
+			var fleet=Fleet(c); print fleet.rev();
+			begin { fleet.start(); } rescue { print "deep ambiguous"; }
+			class Override { delegate engine: Engine; delegate motor: Motor; init(e,m) { this.engine=e; this.motor=m; }
+				start() { return this.motor.start()+11; } }
+			print Override(Engine(),Motor()).start();
+		`, "5\nambiguous\ncomputed ambiguous\n7\n3\n5\ndeep ambiguous\n18\n", "", 0},
+		{"failed assignments preserve delegates and forbid loops", engine + car + `
+			var c = Car(Engine(3)); var n = 0;
+			begin { c.engine = nil; } rescue { n=n+1; }
+			begin { c["engine"] = "V8"; } rescue { n=n+1; }
+			begin { delete(c, "engine"); } rescue { n=n+1; }
+			class Wrong { start() {} }
+			begin { c.engine = Wrong(); } rescue { n=n+1; }
+			begin { c.engine = c; } rescue { n=n+1; }
+			class Loop { delegate car: Car; init(c) { this.car=c; } }
+			var loop = Loop(c); begin { c.engine = loop; } rescue { n=n+1; }
+			c.engine.owner = c; print n; print c.start();
+			var saved = c.start; c.engine.start = saved;
+			begin { saved(); } rescue { print "recursive field"; }
+		`, "6\n3\nrecursive field\n", "", 0},
+		{"half-built objects and recovery", engine + `
+			var leaked;
+			class Car { delegate engine: Engine;
+				init(e) { leaked=this; this.start(); this.engine=e; } }
+			begin { Car(Engine(2)); } rescue { print "early call"; }
+			begin { leaked.start(); } rescue { print "escaped"; }
+			leaked.engine=Engine(47); print leaked.start();
+			class Empty { delegate engine: Engine; init() { return; } }
+			begin { Empty(); } rescue { print "unset at return"; }
+			class Leaked { delegate engine: Engine; init(fail) { leaked=this; if (fail) nil+1; } }
+			begin { Leaked(true); } rescue {}
+			begin { leaked.init(false); } rescue { print "direct init checks"; }
+			var init=leaked.init; begin { init(false); } rescue { print "saved init checks"; }
+			class Repair { delegate engine: Engine; init() {
+				begin { this.start(); } rescue { this.engine=Engine(53); retry; } } }
+			print Repair().start();
+		`, "early call\nescaped\n47\nunset at return\ndirect init checks\nsaved init checks\n53\n", "", 0},
+		{"field reads are not promoted", engine + car + `var c=Car(Engine(3)); print c.speed;`, "", "forwards only methods to engine", 70},
+		{"wrong type diagnostic", engine + car + `var c=Car(Engine(3)); c.engine=1;`, "", "Field 'engine' expects Engine, got num.", 70},
+		{"missing method diagnostic", engine + car + `Car(Engine(3)).fly();`, "", "Engine has no method fly.", 70},
+		{"missing listed method", engine + `class Car { delegate engine: Engine (fly); init(e) { this.engine=e; } }`, "", "Engine has no method fly.", 65},
+		{"dynamic missing listed method", engine + `var Type=Engine; class Car { delegate engine: Type (fly); init(e) { this.engine=e; } }`, "", "Type has no method fly.", 70},
+		{"rebound class contracts", `
+			class Engine {}
+			class Flying { fly() { return 61; } }
+			fun replace() { Engine=Flying; }
+			replace();
+			class Car { delegate engine: Engine (fly); init(e) { this.engine=e; } }
+			print Car(Engine()).fly();
+			Engine=Flying;
+			class Plane { delegate engine: Engine (fly); init(e) { this.engine=e; } }
+			print Plane(Engine()).fly();
+		`, "61\n61\n", "", 0},
+		{"nested replacement uses ordinary calls", `
+			class Battery { charge() { return 3; } }
+			class Engine { delegate battery: Battery; init(b) { this.battery=b; } }
+			class Car { delegate engine: Engine; init(e) { this.engine=e; } }
+			class Fake { charge() { return 67; } }
+			var c=Car(Fake()); print c.charge();
+			fun charge() { return 71; } c.engine.charge=charge; print c.charge();
+			c.engine=Engine(Battery()); c.engine.battery.charge=charge; print c.charge();
+		`, "67\n71\n71\n", "", 0},
+		{"non-class type", `var Engine=5; class Car { delegate engine: Engine; init(e) { this.engine=e; } }`, "", "Delegate type 'Engine' must be a class.", 70},
+		{"no initializer", engine + `class Car { delegate engine: Engine; }`, "", "Car must define init to set engine.", 65},
+		{"self type", `class Car { delegate engine: Car; init(e) { this.engine=e; } }`, "", "Car cannot delegate to itself.", 65},
+		{"type required", `class Car { delegate engine; init() {} }`, "", "Expect ':' and a class name", 65},
+		{"empty list", engine + `class Car { delegate engine: Engine (); init() {} }`, "", "Expect a method name in delegate list.", 65},
+		{"initializer list", engine + `class Car { delegate engine: Engine (init); init() {} }`, "", "init cannot be forwarded.", 65},
+		{"duplicate field", engine + `class Car { delegate engine: Engine; delegate engine: Engine; init() {} }`, "", "Duplicate delegate field", 65},
+		{"duplicate list name", engine + `class Car { delegate engine: Engine (start,start); init() {} }`, "", "Duplicate method in delegate list.", 65},
+		{"two lists", engine + `class Car { delegate a: Engine (start); delegate b: Engine (start); init() {} }`, "", "Car lists start for both a and b.", 65},
+		{"class method after list", engine + `class Car { delegate e: Engine (start); init() {} start() {} }`, "", "Car defines start itself", 65},
+		{"class method before list", engine + `class Car { start() {} init() {} delegate e: Engine (start); }`, "", "Car defines start itself", 65},
+		{"reserved delegate", `var delegate=1;`, "", "Expect variable name.", 65},
+		{"super is ordinary", `var super=7; class Box { super() { return 11; } } print super; print Box().super();`, "7\n11\n", "", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(script, []byte(test.source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(ctx, binary, script)
+			var out, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &stderr
+			cmd.Run()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != test.status || out.String() != test.output ||
+				(test.errorPart == "" && stderr.Len() != 0) || !strings.Contains(stderr.String(), test.errorPart) ||
+				// Each compile-error case has one mistake, so follow-on errors mean the parser lost its place.
+				(test.status == 65 && strings.Count(stderr.String(), "\n") != 1) {
+				t.Fatalf("want exit=%d stdout=%q error=%q; got state=%v stdout=%q stderr=%q", test.status, test.output, test.errorPart, cmd.ProcessState, out.String(), stderr.String())
+			}
+		})
+	}
+	// A conflict is advisory until a call reaches it, and lint stays opt-in.
+	source := `class Engine { start() {} }
+class Car { delegate engine: Engine; delegate motor: Engine; init(e,m) { this.engine=e; this.motor=m; } }
+print "declared";`
+	if err := os.WriteFile(script, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, lint := range []bool{false, true} {
+		args := []string{script}
+		if lint {
+			args = append([]string{"-lint"}, args...)
+		}
+		cmd := exec.CommandContext(ctx, binary, args...)
+		var out, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &stderr
+		err := cmd.Run()
+		if err != nil || out.String() != "declared\n" || (lint && !strings.Contains(stderr.String(), "Warning: Car delegates start to both engine and motor.")) || (!lint && stderr.Len() != 0) {
+			t.Fatalf("lint=%v: err=%v stdout=%q stderr=%q", lint, err, out.String(), stderr.String())
+		}
+	}
+}
+
 func TestCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -121,10 +307,11 @@ func TestCLI(t *testing.T) {
 			"PASS values, scopes and control flow\n" +
 				"PASS functions and returns\n" +
 				"PASS classes, methods and fields\n" +
+				"PASS method forwarding\n" +
 				"PASS HashMaps\n" +
 				"PASS errors, rescue and retry\n" +
 				"PASS allocation pressure and retained graphs\n" +
-				"53\nALL CHECKS PASSED\n", ""},
+				"58\nALL CHECKS PASSED\n", ""},
 		{"operator precedence and associativity", nil, "-2 * 3 + 24 / 4 / 2 - 1\n", 0, "> -4\n> \n", ""},
 		{"long constant instruction", nil, strings.Repeat("1 + ", 256) + "1\n", 0, "> 257\n> \n", ""},
 		{"trace executes source", []string{"-trace"}, "2\n", 0, "> " + traceOutput + "> \n", ""},

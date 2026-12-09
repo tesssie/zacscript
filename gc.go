@@ -141,6 +141,12 @@ func (vm *VM) visitRoots(visit func(Value)) {
 			table = &value.hashMap.entries
 		} else if value.kind == classKind {
 			visit(internedStringValue(value.class.name))
+			for _, d := range value.class.delegates {
+				visitRoot(Value{kind: classKind, class: d.class})
+				for class := range d.checked {
+					visitRoot(Value{kind: classKind, class: class})
+				}
+			}
 			table = &value.class.methods
 		} else {
 			instance := value.instance

@@ -48,15 +48,18 @@ type Value struct {
 // Each function owns its bytecode. Go reclaims the object and chunk;
 // Zacscript traces the name and constants for its string collector.
 type ObjFunction struct {
-	arity int
-	chunk Chunk
-	name  *ObjString
+	arity       int
+	chunk       Chunk
+	name        *ObjString
+	initializer bool
 }
 
 // Go reclaims classes and methods; Zacscript traces their reachable strings.
 type ObjClass struct {
-	name    *ObjString
-	methods Table
+	name        *ObjString
+	methods     Table
+	delegates   []classDelegate
+	resolutions map[string]methodResolution
 }
 
 // Go owns instances and their field-table storage, including unreachable cycles.
@@ -71,6 +74,8 @@ type ObjInstance struct {
 type ObjBoundMethod struct {
 	receiver *ObjInstance
 	method   *ObjFunction
+	// Forwarders retain the outer receiver and resolve its current part on call.
+	forwardName string
 }
 
 // HashMaps reuse Table without treating its tombstones as live entries.
@@ -155,6 +160,10 @@ func PrintValue(value Value) {
 	case functionKind, boundMethodKind:
 		function := value.function
 		if value.kind == boundMethodKind {
+			if value.boundMethod.forwardName != "" {
+				fmt.Printf("<fn %s>", value.boundMethod.forwardName)
+				return
+			}
 			function = value.boundMethod.method
 		}
 		if function == nil || function.name == nil {

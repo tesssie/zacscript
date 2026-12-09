@@ -7,6 +7,47 @@ import (
 	"testing"
 )
 
+func TestVMDelegationAcrossInputs(t *testing.T) {
+	var vm VM
+	for _, source := range []string{
+		`class Engine { start() { return 3; } } class Car { delegate engine: Engine; init(e) { this.engine=e; } } var c=Car(Engine()); var s=c.start;`,
+		`class Engine { start() { return 17; } } c.engine=Engine(); var result=s();`,
+	} {
+		if vm.Interpret(source) != InterpretOK {
+			t.Fatal("forwarding failed across REPL inputs")
+		}
+	}
+	if vm.globals.bindings[vm.globals.ids["result"]].value != NumberValue(17) {
+		t.Fatal("saved forwarder used old part")
+	}
+	if vm.Interpret(`class Engine {} c.engine=Engine();`) != InterpretRuntimeError {
+		t.Fatal("missing required method accepted")
+	}
+	if vm.Interpret(`var result=s();`) != InterpretOK || vm.globals.bindings[vm.globals.ids["result"]].value != NumberValue(17) {
+		t.Fatal("failed assignment changed the part")
+	}
+	// Runtime class identities, not their printed names, select method contracts.
+	if vm.Interpret(`fun make(Type) { class Local { delegate part: Type (start); init(p) { this.part=p; } } return Local; }
+		class Other { start() { return 29; } }
+		var Local=make(Other); var result=Local(Other()).start();`) != InterpretOK ||
+		vm.globals.bindings[vm.globals.ids["result"]].value != NumberValue(29) {
+		t.Fatal("dynamic delegate type failed")
+	}
+}
+
+func TestVMDelegateOperandWidths(t *testing.T) {
+	var source strings.Builder
+	source.WriteString(`class Engine { start() { return 23; } }`)
+	for i := range 258 {
+		fmt.Fprintf(&source, `class C%d { delegate e: Engine (start); init(e) { this.e=e; } }`, i)
+	}
+	source.WriteString(`var result=C257(Engine()).start()+C255(Engine()).start();`)
+	var vm VM
+	if vm.Interpret(source.String()) != InterpretOK || vm.globals.bindings[vm.globals.ids["result"]].value != NumberValue(46) {
+		t.Fatal("long delegate operand selected the wrong declaration")
+	}
+}
+
 func TestVMHashMapMatchesGoMap(t *testing.T) {
 	var vm VM
 	if vm.Interpret(`var m = HashMap();`) != InterpretOK {

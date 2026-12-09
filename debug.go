@@ -29,6 +29,25 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return constantInstruction("OP_CLASS", chunk, offset, 1)
 	case OpClassLong:
 		return constantInstruction("OP_CLASS_LONG", chunk, offset, 3)
+	case OpDelegate, OpDelegateLong:
+		width, name := 1, "OP_DELEGATE"
+		if instruction == OpDelegateLong {
+			width, name = 3, "OP_DELEGATE_LONG"
+		}
+		index, ok := chunk.readOperand(offset+1, width)
+		if !ok {
+			fmt.Printf("%-16s <missing operand>\n", name)
+			return len(chunk.Code)
+		}
+		if index >= len(chunk.delegates) {
+			fmt.Printf("%-16s <invalid delegate index>\n", name)
+		} else {
+			d := chunk.delegates[index]
+			fmt.Printf("%-16s %d %s: %s %v\n", name, index, d.field, d.typeName, d.methods)
+		}
+		return offset + 1 + width
+	case OpEndClass:
+		fmt.Println("OP_END_CLASS")
 	case OpMethod:
 		return constantInstruction("OP_METHOD", chunk, offset, 1)
 	case OpMethodLong:

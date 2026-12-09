@@ -38,7 +38,7 @@ const TokenNil TokenType = 29
 const TokenOr TokenType = 30
 const TokenPrint TokenType = 31
 const TokenReturn TokenType = 32
-const TokenSuper TokenType = 33
+const TokenDelegate TokenType = 33
 const TokenThis TokenType = 34
 const TokenTrue TokenType = 35
 const TokenVar TokenType = 36
@@ -360,6 +360,9 @@ func (s *Scanner) identifierType() TokenType {
 		}
 		return s.checkKeyword(1, 4, "lass", TokenClass)
 	case 'd':
+		if s.Source[s.Start:s.Current] == "delegate" {
+			return TokenDelegate
+		}
 		return s.checkKeyword(1, 6, "efault", TokenDefault)
 	case 'e':
 		return s.checkKeyword(1, 3, "lse", TokenElse)
@@ -395,10 +398,7 @@ func (s *Scanner) identifierType() TokenType {
 			return TokenReturn
 		}
 	case 's':
-		if s.Current-s.Start > 1 && s.Source[s.Start+1] == 'w' {
-			return s.checkKeyword(2, 4, "itch", TokenSwitch)
-		}
-		return s.checkKeyword(1, 4, "uper", TokenSuper)
+		return s.checkKeyword(1, 5, "witch", TokenSwitch)
 	case 't':
 		if s.Current-s.Start > 1 {
 			switch s.Source[s.Start+1] {

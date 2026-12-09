@@ -20,6 +20,37 @@ func withCollectors(t *testing.T, check func(*testing.T, *VM)) {
 	}
 }
 
+func TestVMGCDelegates(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		if vm.Interpret(`
+			class Engine { start() { return "original"; } }
+			class Electric { start() { return "electric"; } }
+			class Car { delegate engine: Engine (start); init(e) { this.engine=e; } }
+			var c=Car(Electric()); var saved=c.start;
+			Engine=nil; Electric=nil; Car=nil; c=nil;
+		`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("delegate setup failed")
+		}
+		for range 3 {
+			vm.collectGarbage()
+			if vm.Interpret(`var result=saved() == ("elec"+"tric");`) != InterpretOK ||
+				vm.globals.bindings[vm.globals.ids["result"]].value != BoolValue(true) {
+				t.Fatal("saved forwarder lost its part or contract")
+			}
+		}
+		if vm.Interpret(`saved=nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("cleanup failed")
+		}
+		vm.collectGarbage()
+		for _, name := range []string{"Engine", "Electric", "Car", "original", "electric", "start"} {
+			if vm.strings.lookup(StringValue(name), hashString(name)) != nil {
+				t.Fatalf("dead forwarding graph retained %q", name)
+			}
+		}
+	})
+}
+
 func TestVMGCHashMaps(t *testing.T) {
 	withCollectors(t, func(t *testing.T, vm *VM) {
 		vm.stressGC = true

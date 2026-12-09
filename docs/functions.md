@@ -140,9 +140,9 @@ Go reclaims function objects and chunk storage after their Go references disappe
 ## Current boundaries and compatibility
 
 - Nested declarations work when they do not capture enclosing locals. Capturing an enclosing local, including a locally declared function's self-reference, is explicitly rejected until Chapter 25 implements closures. Global recursion and global mutual recursion work.
-- Inheritance and `super` remain unimplemented. A plain function stored in an instance field stays a plain function; it does not automatically receive `this`.
+- Inheritance remains unimplemented, and `super` is an ordinary identifier. Classes can reuse methods through [named delegates](language-specification.md#forward-methods-to-named-parts); `this` and returned values belong to the part. A plain function stored in an instance field stays a plain function; it does not automatically receive `this`.
 - The line-oriented REPL accepts a complete function declaration on one input line. Use a script file for multi-line declarations.
-- Existing arithmetic, dynamic fields, `hasField`, `delete`, and standalone-expression output remain unchanged. No static typing was added.
+- Existing arithmetic, ordinary dynamic fields, `hasField`, and standalone-expression output remain unchanged. Delegate fields additionally validate assignments and cannot be deleted. No variable-level static typing was added.
 - The script has its own execution frame without an extra value-stack slot, preserving existing raw `InterpretChunk` local indexes and trace output. Legacy script-level `OpReturn` still prints an expression result; the same instruction inside a function returns silently to its caller. `OpHalt` is script-only.
 
 ## Checks

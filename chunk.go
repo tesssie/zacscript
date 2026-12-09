@@ -53,6 +53,9 @@ const OpMethodLong byte = 44
 const OpInvoke byte = 45
 const OpInvokeLong byte = 46
 const OpInvokeIndex byte = 47
+const OpDelegate byte = 48
+const OpDelegateLong byte = 49
+const OpEndClass byte = 50
 
 const maxLongOperand = 0xFFFFFF
 
@@ -66,6 +69,7 @@ type Chunk struct {
 	Lines     []LineEntry
 	Constants ValueArray
 	globals   *globalTable
+	delegates []delegateSpec
 }
 
 func (c *Chunk) readOperand(offset, width int) (int, bool) {

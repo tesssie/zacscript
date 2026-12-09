@@ -98,13 +98,13 @@ Space, tab, carriage return, newline and comments separate tokens. Error line nu
 These words belong to the language and cannot be ordinary variable names:
 
 ```text
-and     begin   case    class   default else    false
-for     fun     if      next    nil     or      print
-rescue  retry   return  super   switch  this    true
+and     begin   case    class   default delegate else
+false   for     fun     if      next    nil      or
+print   rescue  retry   return  switch  this     true
 var     while
 ```
 
-`super` is reserved for syntax that is not implemented. `HashMap`, `len` and the other built-in names are ordinary names, not keywords. `continue`, `break`, `catch` and `throw` have no special statement meaning.
+`super` is an ordinary identifier. `HashMap`, `len` and the other built-in names are ordinary names, not keywords. `continue`, `break`, `catch` and `throw` have no special statement meaning.
 
 Rule references: **LEX-01, LEX-02, LEX-03, STMT-01, STMT-02, CLI-01, CLI-02**.
 
@@ -476,6 +476,62 @@ Reading a name that is neither a field nor a method raises an error such as `Und
 
 Rule references: **OBJ-04, OBJ-05**.
 
+### Forward methods to named parts
+
+```javascript
+class Engine {
+  init() { this.speed = 0; }
+  start() { return "Running"; }
+  setSpeed(n) { this.speed = n; return this; }
+}
+class Car {
+  delegate engine: Engine;
+  init(engine) { this.engine = engine; }
+  honk() { return "Beep"; }
+}
+var car = Car(Engine());
+print car.start(); // prints: Running
+car.setSpeed(5);
+print car.honk();  // prints: Beep
+print car.engine.speed; // prints: 5
+```
+
+`delegate engine: Engine;` forwards methods promised by `Engine`, including its own forwarded methods, except `init`. It never exposes arbitrary fields: read `car.engine.speed`, not `car.speed`. Variables keep the ordinary `var car = ...` syntax.
+
+Inside the method, `this` is the part. `car.setSpeed(5)` returns the engine, so `car.setSpeed(5).honk()` raises a runtime error. Use separate calls as above, or define `Car.setSpeed` to call its engine and return `this` when you want car-level chaining. Forwarding never changes a returned value.
+
+Rule reference: **OBJ-06**.
+
+### Resolve multiple parts by depth, then by method list
+
+Calls check the object's own fields, then its class's own methods, then the shortest path through declared delegate classes. Equal-depth paths are ambiguous even when they reach the same object. An own method or field settles the conflict. Otherwise call the part explicitly, such as `car.engine.start()`.
+
+A list narrows the forwarded names: `delegate engine: Engine (start, setSpeed);`. It also filters nested names. At the same depth, a listed name wins over an unlisted delegate. A nearer unlisted method still beats a deeper listed one.
+
+Once a route picks a part, that part receives an ordinary call: its fields first, then its methods, then its delegates. A function stored in `car.engine.start` therefore answers `car.start()` too. Extra methods or fields on the actual part never enlarge the declared forwarding surface.
+
+Rule references: **OBJ-07, OBJ-08**.
+
+### Replace parts without invalidating saved forwarders
+
+Reading `var start = car.start;` saves the car and the method name. Each `start()` call looks up the car's current engine. Dot calls, computed calls such as `car["start"]()`, and saved calls use the same forwarding rules.
+
+A delegate assignment accepts any instance whose class supplies the required method names, regardless of class name or argument counts. With a list, only those names are required. Without a list, every unambiguous method promised by the declared class is required. An ambiguous name remains an error when used. Normal call-time argument checks still apply.
+
+Every delegate must be set before `init` returns; a class with delegates must declare `init`. An early forwarded call reports `Car's engine is not set yet.`, including on an object that escaped a failing initializer. Delegate fields cannot hold `nil` or be deleted. Assignment rejects a loop through delegate fields and leaves the old value unchanged; ordinary back-reference fields are allowed.
+
+Rule reference: **OBJ-09**.
+
+### Reject invalid declarations before dispatch
+
+Duplicate delegate fields, duplicate list entries, a name in two lists, an empty list, listed `init`, and a list naming an outer class's own method are compile errors. A class naming itself as its delegate type is also a compile error.
+
+Listed names must exist in the declared class. The compiler checks trustworthy earlier top-level declarations in the same compilation; calls and global writes discard that information. Otherwise the VM checks the list when the declaration executes. Class information is not carried between REPL inputs. Missing or ambiguous calls remain runtime errors, catchable with `rescue`; this feature adds no inferred static types.
+
+`-lint` warns about ambiguous forwarded names when a class declaration executes, without rejecting the class. See [ADR 0009](adr/0009-add-delegation.md) for the design and diagnostics.
+
+Rule reference: **OBJ-10**.
+
 ## Collections
 
 ### Store values under keys with a HashMap
@@ -602,6 +658,7 @@ The main deliberate additions are:
 - **HashMaps:** first-class maps, membership, length and deletion.
 - **Expression convenience:** a sole expression without `;` prints its answer, including in a file.
 - **More comment forms:** Go-style `/* ... */` block comments and a first-line `#!` shebang.
+- **Method forwarding:** named, replaceable parts declared with `delegate`, without inheritance or field promotion.
 - **Larger indexes:** long constant/local instructions and a growing value stack.
 - **Different tooling/runtime choices:** opt-in lint and trace flags, elapsed-time `clock()`, extra runtime-error text, and GC integrated with Go.
 
@@ -611,7 +668,7 @@ Features missing from complete Lox are a separate matter: **closures and inherit
 
 ## What you cannot use yet
 
-- Closures and inheritance, including executable `super`.
+- Closures and inheritance. `super` has no special meaning.
 - String interpolation such as `${value}` and conditional expressions such as `condition ? a : b`.
 - Static types, inferred static types or a separate integer type.
 - Arrays, map literals, collection iteration or modules/imports.
@@ -620,7 +677,7 @@ Features missing from complete Lox are a separate matter: **closures and inherit
 - Error objects, typed catches, explicit throwing or built-in bounded retries.
 - Automatic conversions between strings, numbers and other types.
 
-Delegation and verified forwarding have been discussed but are not implemented. Earlier `begin`/`catch`/`throw` ideas are proposals; the working syntax is `begin`/`rescue`.
+Forwarding is implemented; compile-time verification of calls on known receiver classes remains proposed. Earlier `begin`/`catch`/`throw` ideas are proposals; the working syntax is `begin`/`rescue`.
 
 ## Precise details
 
@@ -700,7 +757,7 @@ Rule references: **OUT-01, ERR-05**.
 Put flags before the script path: `go run . -lint example.zac` or `go run . -trace example.zac`. A file does not need a `.zac` extension.
 
 - `-trace` shows the stack and instructions before execution.
-- `-lint` adds advisory undefined-global warnings for successfully compiled files, sometimes suggesting a similar name. It does not stop execution, change name resolution, check types or apply to interactive input.
+- `-lint` adds advisory undefined-global warnings for successfully compiled files, sometimes suggesting a similar name. It also warns about ambiguous forwarded names when class declarations execute. It does not stop execution, change name resolution, check receiver types or apply to interactive input.
 - `-h` or `-help` displays help successfully.
 - Options stop being parsed at the first positional path.
 
@@ -722,6 +779,7 @@ Rule reference: **CLI-03**. Script and prompt rules also appear under CLI-01/CLI
 
 - A function or method can declare at most **255 parameters**, and a call can supply at most **255 arguments**.
 - There can be **64 active call frames including the script**, so at most 63 active user calls. Exceeding this produces a recoverable `Stack overflow.` error. There is no tail-call optimization guarantee.
+- Forwarding does not add a call frame per hop. Recursive dispatch through fields holding saved forwarders has a separate 64-level guard and the same recoverable error.
 - The value stack grows with available Go memory. It no longer has the original 256-value ceiling.
 - Short local indexes cover 0–255. Long local, constant and global-name indexes fit 24 bits: 0–16,777,215. This is an encoding limit, not a promise that enough memory exists to fill it.
 - Branch/loop distances fit 65,535 bytecode bytes. Oversized spans are compile errors.
@@ -744,9 +802,9 @@ Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-a
 
 ## For maintainers: scope and test evidence
 
-This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
 
-The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping, and LEX-07 to LEX-09 cover the comment syntax added by [ADR 0008](adr/0008-add-block-comments-and-shebang.md), for 53 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments and OBJ-06 to OBJ-10 cover forwarding, for 58 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
 
 Existing test entry points:
 
@@ -755,12 +813,13 @@ Existing test entry points:
 | Source tokens, comments and scanner-only interpolation | `TestScannerTokens`, `TestScannerKeywords`, `TestScannerInterpolation` |
 | Language behavior and actual CLI | Named cases in `TestCLI`; `testdata/smoke.zac` |
 | Functions, objects and wide indexes | `TestVMFunctionChunks`, `TestVMFunctionConstantWidths`, `TestVMClassPropertyConstantWidths` |
+| Forwarding, replacement, ambiguity and contracts | `TestDelegationCLI`, `TestVMDelegationAcrossInputs`, `TestVMDelegateOperandWidths`, `TestVMGCDelegates` |
 | HashMaps and underlying tables | `TestVMHashMapMatchesGoMap`, `TestTableMatchesGoMap`, `TestTablePrimitiveKeys` |
 | Lint and internal bytecode | `TestGlobalLint`, VM tests and examples |
 | Limits and constants | Argument/local/jump/frame cases in `TestCLI`; `TestChunkWriteConstant` |
 | Memory preservation and reclamation | `gc_test.go`, `concurrent_gc_test.go`, `TestVMCollectsDiscardedStrings` |
 
-The smoke script checks 53 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
+The smoke script checks 58 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
 
 GitHub Actions runs vet, the full Go test suite and race checks on pushes and pull requests. Still needed: a reviewed test mapping for every rule, stronger diagnostic checks, bounded fuzz targets and the complete upstream-corpus inventory. Code coverage and this guide do not prove complete language conformance.
 
