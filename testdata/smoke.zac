@@ -19,6 +19,12 @@ false and (touched = 1);
 true or (touched = 2);
 check(touched == 0, "logical short circuit");
 check((nil or "fallback") == "fallback", "logical operand result");
+check((72 >= 50 ? "passed" : "try again") == "passed", "conditional value");
+var skipped = 0;
+var chosen = false ? (skipped = 1) : 2;
+check(skipped == 0 and chosen == 2, "conditional short circuit");
+check((0 ? "zero" : "falsey") == "zero", "conditional truthiness");
+check((true ? 1 : false ? 2 : 3) == 1, "conditional groups right");
 var scope = 7;
 { var scope = 11; check(scope == 11, "local shadowing"); }
 check(scope == 7, "outer scope preserved");

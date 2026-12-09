@@ -1,6 +1,6 @@
 # Add conditional expressions
 
-**Status** Proposed
+**Status** Implemented
 
 ## Context
 
@@ -13,17 +13,17 @@ if (score >= 50) label = "passed"; else label = "try again";
 
 `and`/`or` can imitate a choice (`score >= 50 and "passed" or "try again"`), but the result is wrong whenever the middle value is `false` or `nil`. C, JavaScript and Ruby provide `condition ? a : b`. Python writes `a if condition else b`, and Go deliberately has no conditional expression.
 
-### Why the compiler rejects `?:` today
+### Why the compiler rejected `?:`
 
-The parser already accepts the full syntax. Commit `2980767` ("Compile expressions and support tagged VM values") added it as "parser-only conditional syntax". It follows Crafting Interpreters chapter 17, challenge 3, which asks the reader to hook C's `?:` operator up to the clox parser and says "You don't have to generate any bytecode, just show how you would hook it up to the parser and handle the operands." Chapter 6's challenge asks the same question for the tree-walking jlox interpreter, which Zacscript does not use.
+Before this change, the parser already accepted the full syntax. Commit `2980767` ("Compile expressions and support tagged VM values") added it as "parser-only conditional syntax". It follows Crafting Interpreters chapter 17, challenge 3, which asks the reader to hook C's `?:` operator up to the clox parser and says "You don't have to generate any bytecode, just show how you would hook it up to the parser and handle the operands." Chapter 6's challenge asks the same question for the tree-walking jlox interpreter, which Zacscript does not use.
 
 The pieces in `compiler.go` are:
 
-- `precConditional` sits between `precAssignment` and `precOr`. `TokenQuestion` is registered as an infix operator at that precedence.
-- `conditional()` runs after the Pratt loop has compiled the condition and consumed `?`. It compiles the middle operand with `parsePrecedence(precConditional)`, consumes `:` ("Expect ':' after the middle operand."), and compiles the final operand at the same precedence so `a ? b : c ? d : e` groups to the right. It records the first `?` token in `parser.firstConditional`.
-- `finish()` checks `firstConditional` after a submission compiles without other errors and rejects the whole submission with `[line N] Error at '?': Conditional expressions cannot be executed yet.` (exit 65).
+- `precConditional` sat between `precAssignment` and `precOr`. `TokenQuestion` was registered as an infix operator at that precedence.
+- `conditional()` ran after the Pratt loop had compiled the condition and consumed `?`. It compiled the middle operand with `parsePrecedence(precConditional)`, consumed `:` ("Expect ':' after the middle operand."), and compiled the final operand at the same precedence so `a ? b : c ? d : e` grouped to the right. It recorded the first `?` token in `parser.firstConditional`.
+- `finish()` checked `firstConditional` after a submission compiled without other errors and rejected the whole submission with `[line N] Error at '?': Conditional expressions cannot be executed yet.` (exit 65).
 
-The rejection prevents wrong results. `conditional()` emits the condition, the middle operand and the final operand one after another with no jumps, so running that bytecode would evaluate every operand and leave three values on the stack. `TestCLI` pins this with "nested conditionals parse without executing", "conditional missing colon" and "conditional missing final operand".
+The rejection prevented wrong results. `conditional()` emitted the condition, the middle operand and the final operand one after another with no jumps, so running that bytecode would have evaluated every operand and left three values on the stack. `TestCLI` pinned this with "nested conditionals parse without executing", "conditional missing colon" and "conditional missing final operand".
 
 ## Syntax and behavior
 
@@ -55,7 +55,7 @@ print calls;                                 // prints: 0
 | `a ? b : c ? d : e` | `a ? b : (c ? d : e)` |
 | `a ? b ? c : d : e` | `a ? (b ? c : d) : e` |
 
-The middle operand sits between `?` and `:`, so it can be any expression, including an assignment: `c ? x = 1 : y` means `c ? (x = 1) : y`, matching C and JavaScript. Today's parser rejects this with "Expect ':' after the middle operand." The plan changes the middle operand to `parsePrecedence(precAssignment)`.
+The middle operand sits between `?` and `:`, so it can be any expression, including an assignment: `c ? x = 1 : y` means `c ? (x = 1) : y`, matching C and JavaScript. The old parser rejected this with "Expect ':' after the middle operand." The middle operand now compiles with `parsePrecedence(precAssignment)`.
 
 The final operand stays at conditional precedence, so `c ? a : b = 1` remains a compile error, `Invalid assignment target.`, as in C. JavaScript reads it as `c ? a : (b = 1)`. Rejecting it avoids a line whose meaning depends on which language the reader knows, and `c ? a : (b = 1)` with parentheses still works. A conditional is never an assignment target itself.
 
@@ -89,7 +89,7 @@ Each branch is a forward jump with a 16-bit distance, so either operand can hold
 
 ### Interactions
 
-- **Standalone-expression mode.** A submission that is only a conditional, with no `;`, prints its result in the REPL and in a file: `true ? 1 : 2` prints `1`. Today the same input reaches `finish(OpReturn)` and fails with the rejection error.
+- **Standalone-expression mode.** A submission that is only a conditional, with no `;`, prints its result in the REPL and in a file: `true ? 1 : 2` prints `1`. Before this change, the same input failed with the rejection error.
 - **`switch`.** A conditional consumes its own `:`, so it works as a switch value or a case label: `case ready ? 1 : 2:` compiles the conditional, then the case's colon. Case labels without `?` are unchanged.
 - **`begin`/`rescue`/`retry`.** A conditional contains no statements, so `next`, `retry` and `return` cannot appear inside it, and it installs no handlers. A runtime error in the chosen operand is rescued like any other. The handler already truncates the stack to its saved height, which discards a half-evaluated conditional.
 - **Expression statements.** `ready ? start() : wait();` is a valid expression statement whose result is popped, like `start();` today.
@@ -135,11 +135,13 @@ Add checks to the first section of `testdata/smoke.zac` for the value choice, sh
 
 ## Size
 
-The compiler change is about 20 lines: rewrite `conditional()` and delete `firstConditional` and its check. Tests add about 30 lines of `TestCLI` rows and 6 smoke checks, and the language guide changes by about 30 lines. That is a few hours of work, smaller than constants.
+The compiler change is about 20 lines: rewrite `conditional()` and delete `firstConditional` and its check. Tests add about 30 lines of `TestCLI` rows and 4 smoke checks, and the language guide changes by about 30 lines. That is a few hours of work, smaller than constants.
 
-## Open questions
+## Settled questions
 
-1. **Assignment in the middle operand.** Allow `c ? x = 1 : y` as in C and JavaScript (proposed), or keep today's restriction? The plan assumes it is allowed.
-2. **Assignment in the final operand.** Keep `c ? a : b = 1` as a compile error, as in C (proposed), or read it as `c ? a : (b = 1)`, as in JavaScript? The plan assumes an error.
-3. **Nesting style.** Allow unparenthesized nesting with no warning (proposed), or have `-lint` warn about a conditional nested in the middle operand? The plan assumes no warning.
-4. **Short form.** Add `a ?: b` (Elvis operator) for "use `a` unless it is falsey"? The plan leaves it out, because `a or b` already does this.
+These were open questions in the proposal. Each was settled with the proposed answer.
+
+1. **Assignment in the middle operand is allowed.** `c ? x = 1 : y` assigns `x`, as in C and JavaScript.
+2. **Assignment in the final operand is a compile error.** `c ? a : b = 1` reports `Invalid assignment target.`, as in C. Write `c ? a : (b = 1)` instead.
+3. **Nesting needs no parentheses and gets no warning.** `-lint` does not warn about a conditional nested in either operand.
+4. **There is no short form.** `a ?: b` is not added, because `a or b` already means "use `a` unless it is falsey".

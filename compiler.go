@@ -24,15 +24,14 @@ const (
 
 type parser struct {
 	*functionCompiler
-	scanner          Scanner
-	current          Token
-	previous         Token
-	vm               *VM
-	lint             *globalLint
-	hadError         bool
-	panicMode        bool
-	firstConditional Token
-	classDepth       int
+	scanner    Scanner
+	current    Token
+	previous   Token
+	vm         *VM
+	lint       *globalLint
+	hadError   bool
+	panicMode  bool
+	classDepth int
 	// Only straight-line class bindings in this compilation are trusted.
 	// Calls and global writes invalidate them; no stale REPL state is retained.
 	knownClasses map[string]*ObjClass
@@ -136,10 +135,6 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 
 func (p *parser) finish(opcode byte) bool {
 	if p.hadError {
-		return false
-	}
-	if p.firstConditional.Type == TokenQuestion {
-		p.errorAt(p.firstConditional, "Conditional expressions cannot be executed yet.")
 		return false
 	}
 	p.chunk.Write(opcode, p.previous.Line)
@@ -1164,14 +1159,20 @@ func (p *parser) logicalOr() {
 	p.patchJump(end, operator)
 }
 
+// conditional compiles c ? a : b like if/else, so only the chosen operand runs.
 func (p *parser) conditional() {
-	if p.firstConditional.Type != TokenQuestion {
-		p.firstConditional = p.previous
-	}
-
-	// The Pratt loop has already parsed the condition and consumed '?'.
-	p.parsePrecedence(precConditional)
+	// The Pratt loop has already compiled the condition and consumed '?'.
+	question := p.previous
+	elseJump := p.emitJump(OpJumpIfFalse, question.Line)
+	p.chunk.Write(OpPop, question.Line)
+	// The middle operand sits between '?' and ':', so it may be an assignment.
+	p.parsePrecedence(precAssignment)
 	p.consume(TokenColon, "Expect ':' after the middle operand.")
+	colon := p.previous
+	endJump := p.emitJump(OpJump, colon.Line)
+	p.patchJump(elseJump, question)
+	p.chunk.Write(OpPop, colon.Line)
 	// Allow another conditional in the final operand for right associativity.
 	p.parsePrecedence(precConditional)
+	p.patchJump(endJump, colon)
 }

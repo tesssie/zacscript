@@ -283,7 +283,22 @@ print "ready" and 42;     // prints: 42
 
 `and` stops if its left value is falsey. `or` stops if its left value is truthy. They return the selected operand, which does not have to be a boolean.
 
-Rule references: **VAL-02, VAL-03, VAL-04, EVAL-02**. Number edge cases and operator order are in [Precise details](#precise-details).
+### Choose a value with `?:`
+
+```javascript
+var score = 72;
+print score >= 50 ? "passed" : "try again"; // prints: passed
+print 0 ? "yes" : "no";                      // prints: yes
+
+var calls = 0;
+fun count() { calls = calls + 1; return calls; }
+print false ? count() : 0;                   // prints: 0
+print calls;                                 // prints: 0
+```
+
+`condition ? a : b` evaluates the condition once, then only the chosen operand. Only `false` and `nil` choose the final operand, so `0` and `""` choose the middle one. Unlike `score >= 50 and "passed" or "try again"`, it still gives the middle value when that value is `false` or `nil`.
+
+Rule references: **VAL-02, VAL-03, VAL-04, EVAL-02, EVAL-04**. Number edge cases and operator order are in [Precise details](#precise-details).
 
 ## Conditions
 
@@ -669,7 +684,7 @@ Features missing from complete Lox are a separate matter: **closures and inherit
 ## What you cannot use yet
 
 - Closures and inheritance. `super` has no special meaning.
-- String interpolation such as `${value}` and conditional expressions such as `condition ? a : b`.
+- String interpolation such as `${value}`.
 - Static types, inferred static types or a separate integer type.
 - Arrays, map literals, collection iteration or modules/imports.
 - Custom bracket-access behavior for user-defined classes.
@@ -688,14 +703,15 @@ These details matter for edge cases and for writing conformance tests. You do no
 From weakest binding to strongest:
 
 1. Assignment: `=`
-2. `or`
-3. `and`
-4. Equality: `==`, `!=`
-5. Comparison: `<`, `<=`, `>`, `>=`
-6. Addition/subtraction: `+`, `-`
-7. Multiplication/division: `*`, `/`
-8. Unary: `!`, `-`
-9. Calls, dot access and bracket access
+2. Conditional: `?:`
+3. `or`
+4. `and`
+5. Equality: `==`, `!=`
+6. Comparison: `<`, `<=`, `>`, `>=`
+7. Addition/subtraction: `+`, `-`
+8. Multiplication/division: `*`, `/`
+9. Unary: `!`, `-`
+10. Calls, dot access and bracket access
 
 Parentheses override this order. Assignment groups from the right (`a = b = 5`); ordinary binary arithmetic groups from the left (`10 - 3 - 2`). Binary operands and call arguments evaluate left to right.
 
@@ -705,9 +721,9 @@ For immediate `object.method(args)` and `object[key](args)` calls, Zacscript eva
 
 Writing `(object.method)(args)` or `(object[key])(args)` retrieves the callable first, before evaluating the arguments. This applies to instance calls and callable map entries. See the [invocation guide](functions.md#methods-initializers-and-method-values).
 
-`?:` is recognized by a parser exercise but rejected before execution. It is not part of the executable operator list above.
+`?:` groups from the right: `a ? b : c ? d : e` means `a ? b : (c ? d : e)`, and `x = c ? a : b` assigns the chosen value. The middle operand may be an assignment, so `c ? x = 1 : y` assigns `x` when `c` is truthy. The final operand may not: `c ? a : b = 1` is a compile error, `Invalid assignment target.`, so write `c ? a : (b = 1)`.
 
-Rule references: **EVAL-01, EVAL-03**.
+Rule references: **EVAL-01, EVAL-03, EVAL-05**.
 
 ### Floating-point edge cases
 
@@ -802,9 +818,9 @@ Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-a
 
 ## For maintainers: scope and test evidence
 
-This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
 
-The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments and OBJ-06 to OBJ-10 cover forwarding, for 58 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, and EVAL-04 and EVAL-05 cover conditional expressions, for 60 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
 
 Existing test entry points:
 
@@ -819,7 +835,7 @@ Existing test entry points:
 | Limits and constants | Argument/local/jump/frame cases in `TestCLI`; `TestChunkWriteConstant` |
 | Memory preservation and reclamation | `gc_test.go`, `concurrent_gc_test.go`, `TestVMCollectsDiscardedStrings` |
 
-The smoke script checks 58 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
+The smoke script checks 62 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
 
 GitHub Actions runs vet, the full Go test suite and race checks on pushes and pull requests. Still needed: a reviewed test mapping for every rule, stronger diagnostic checks, bounded fuzz targets and the complete upstream-corpus inventory. Code coverage and this guide do not prove complete language conformance.
 

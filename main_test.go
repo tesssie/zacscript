@@ -214,6 +214,10 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(broken, []byte("@"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	conditionalScript := filepath.Join(dir, "conditional.zac")
+	if err := os.WriteFile(conditionalScript, []byte("false ? 1 : 2"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	empty := filepath.Join(dir, "empty.zac")
 	if err := os.WriteFile(empty, nil, 0600); err != nil {
 		t.Fatal(err)
@@ -303,6 +307,7 @@ func TestCLI(t *testing.T) {
 		{"REPL final unterminated line", nil, "1", 0, "> 1\n\n", ""},
 		{"REPL long line", nil, strings.Repeat(" ", 70*1024) + "1\n", 0, "> 1\n> \n", ""},
 		{"arithmetic script", []string{script}, "", 0, "-7\n", ""},
+		{"standalone conditional script", []string{conditionalScript}, "", 0, "2\n", ""},
 		{"end-to-end Zacscript smoke script", []string{filepath.Join("testdata", "smoke.zac")}, "", 0,
 			"PASS values, scopes and control flow\n" +
 				"PASS functions and returns\n" +
@@ -311,7 +316,7 @@ func TestCLI(t *testing.T) {
 				"PASS HashMaps\n" +
 				"PASS errors, rescue and retry\n" +
 				"PASS allocation pressure and retained graphs\n" +
-				"58\nALL CHECKS PASSED\n", ""},
+				"62\nALL CHECKS PASSED\n", ""},
 		{"operator precedence and associativity", nil, "-2 * 3 + 24 / 4 / 2 - 1\n", 0, "> -4\n> \n", ""},
 		{"long constant instruction", nil, strings.Repeat("1 + ", 256) + "1\n", 0, "> 257\n> \n", ""},
 		{"trace executes source", []string{"-trace"}, "2\n", 0, "> " + traceOutput + "> \n", ""},
@@ -460,7 +465,16 @@ func TestCLI(t *testing.T) {
 		{"invalid global assignment target", nil, "var a; a + 1 = 2;\n", 0, "> > \n", "Error at '=': Invalid assignment target."},
 		{"global operand after 255 constants", nil, strings.Repeat("0; ", 256) + "var a = 7; print a;\n", 0, "> 7\n> \n", ""},
 		{"missing closing parenthesis", nil, "(1 + 2\n", 0, "> > \n", "[line 2] Error at end: Expect ')' after expression.\n"},
-		{"nested conditionals parse without executing", nil, "1 + 2 ? 3 ? 4 : 5 : 6 ? 7 : 8\n", 0, "> > \n", "[line 1] Error at '?': Conditional expressions cannot be executed yet.\n"},
+		{"nested conditionals execute", nil, "1 + 2 ? 3 ? 4 : 5 : 6 ? 7 : 8\n", 0, "> 4\n> \n", ""},
+		{"conditional truthiness", nil, "class A {} print false ? 1 : 2; print nil ? 1 : 2; print 0 ? 1 : 2; print \"\" ? 1 : 2; print A() ? 1 : 2;\n", 0, "> 2\n2\n1\n1\n1\n> \n", ""},
+		{"conditional evaluates only the chosen operand", nil, "var n = 0; fun bump() { n = n + 1; return n; } print false ? bump() : 0; print true ? bump() : bump() + 100; print n;\n", 0, "> 0\n1\n1\n> \n", ""},
+		{"conditional grouping", nil, "var x = 0; x = false ? 1 : 2; print x; print 1 or false ? \"yes\" : \"no\"; print true ? nil : false or \"tail\"; print true ? 1 : false ? 2 : 3; print true ? false ? 1 : 2 : 3;\n", 0, "> 2\nyes\nnil\n1\n2\n> \n", ""},
+		{"conditional middle operand assigns", nil, "var y = 0; true ? y = 5 : 0; print y;\n", 0, "> 5\n> \n", ""},
+		{"conditional final operand cannot assign", nil, "var c = true; var a = 1; var b = 2; c ? a : b = 1;\n", 0, "> > \n", "Error at '=': Invalid assignment target."},
+		{"conditional in return, arguments and switch", nil, "fun pick(c) { return c ? \"R1\" : \"R2\"; } print pick(nil); print pick(true ? 1 : nil); switch (true ? 2 : 3) { case 1 ? 2 : 9: print \"case\"; default: print \"default\"; }\n", 0, "> R2\nR1\ncase\n> \n", ""},
+		{"conditional runtime error is rescued", nil, "begin { print true ? nil + 1 : 0; } rescue { print \"rescued\"; } print \"after\";\n", 0, "> rescued\nafter\n> \n", ""},
+		{"oversized conditional middle operand", nil, "false ? nil" + strings.Repeat(" == nil", 32768) + " : 0\n", 0, "> > \n", "Error at '?': Too much code to jump over."},
+		{"oversized conditional final operand", nil, "false ? 0 : nil" + strings.Repeat(" == nil", 32768) + "\n", 0, "> > \n", "Error at ':': Too much code to jump over."},
 		{"conditional missing colon", nil, "1 ? 2\n", 0, "> > \n", "[line 2] Error at end: Expect ':' after the middle operand.\n"},
 		{"conditional missing final operand", nil, "1 ? 2 :\n", 0, "> > \n", "[line 2] Error at end: Expect expression.\n"},
 		{"trailing input", nil, "1 2\n", 0, "> > \n", "[line 1] Error at '2': Expect end of expression.\n"},
