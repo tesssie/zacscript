@@ -563,9 +563,20 @@ With several delegates, the "no method" error lists every delegate, as in `Car d
 
 Classes can reuse behavior from several parts without forwarding boilerplate or a class hierarchy. Any object whose class has the required methods can fill a delegate, so parts and test doubles can be swapped, and a forwarded call runs the same code as calling the selected part directly. Every class with delegates needs an initializer that sets them, and delegate fields cannot be nil or deleted. Delegate fields must be read explicitly, as `car.engine.hp`. A class that lists its methods forwards only those, so methods added to a part later do not change it.
 
-A delegate needs an explicit reference to call back into its outer object, and a part's method that returns `this` returns the part. If `Engine.setSpeed` returns `this`, `car.setSpeed(5).honk()` fails because `honk` is called on the engine. Use separate calls, `car.setSpeed(5); car.honk();`, or define a Car wrapper that returns `this`. No return values are automatically replaced, and chaining remains legal.
-
 Calls the class answers itself use the existing field-first lookup. A forwarded call adds a cached route lookup per hop, and each delegate assignment walks the new part's delegates to rule out a loop. `delegate` becomes reserved and `super` becomes an ordinary name. Missing and ambiguous calls remain runtime errors until verification provides sound receiver information. No variable annotations, fixed inferred types or closed classes are added here.
+
+## Limitations
+
+These are the limits of phase 1 that programs will run into. Each one was checked against the interpreter.
+
+- **A forwarded method that returns `this` returns the part.** If `Engine.setSpeed` ends with `return this;`, `car.setSpeed(5)` returns the engine, so `car.setSpeed(5).honk()` calls `honk` on the engine and fails. This is the "self problem" of forwarding, which Go, Rust and Ruby share. Use separate calls, `car.setSpeed(5); car.honk();`, or a `Car` method that calls the engine and returns `this`. No return value is replaced automatically, and chaining stays legal.
+- **A part cannot call back into the car.** Inside a forwarded method, `this` is the part, so an `Engine` method reaches `Car.honk()` only if the car passes itself in as an argument or a field.
+- **Fields are not forwarded.** `car.speed` fails with `Undefined property 'speed'. Car forwards only methods to engine; use engine.speed.` Code reads a part's fields by naming the part.
+- **Most mistakes are found only when the line runs.** Calling a method no part has, chaining onto the part, storing a part that lacks a method, and a clash between two parts are runtime errors. Go and Rust report the same mistakes before the program runs. Phase 2 can move them to compile time where the receiver's class is known.
+- **Compile-time list checks stop after a call.** The compiler checks a list such as `(fly)` against the part's class only when nothing before it could have rebound the class name. After any call, the same mistake is reported when the class declaration runs, still before any forwarded call.
+- **The method check compares names only.** A replacement part whose `start` takes a different number of parameters is accepted when stored, and the call fails with `Expected 1 arguments but got 0.`
+- **A shared part still counts as a clash.** If the engine and the radio both delegate to a battery, `car.charge()` fails with the ambiguity error, even when both hold the same battery. A method list, a `charge` method on `Car`, or a direct call such as `car.engine.battery.charge()` settles it.
+- **Every class with parts needs an `init`.** Without one, nothing could set the parts, so `class Truck { delegate engine: Engine; }` fails to compile with `Truck must define init to set engine.`
 
 ## Verification
 
