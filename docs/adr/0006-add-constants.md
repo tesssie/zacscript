@@ -1,6 +1,6 @@
 # Add constants
 
-**Status** Proposed
+**Status** Implemented
 
 ## Context
 
@@ -24,7 +24,7 @@ A constant expression may contain only:
 - grouping with `( )`
 - unary `-` and `!`
 - binary `+`, `-`, `*`, `/`, `==`, `!=`, `<`, `<=`, `>`, `>=`
-- `and` and `or`, plus `?:` once [conditional expressions](0007-add-conditional-expressions.md) land
+- `and`, `or` and `?:` ([conditional expressions](0007-add-conditional-expressions.md))
 
 The compiler evaluates the expression before the program runs, with the same rules the VM uses at runtime, and replaces every use of the name with the resulting value. A constant therefore holds only `nil`, a boolean, a number or a string, and can never hold a map, instance, function or class.
 
@@ -39,7 +39,7 @@ HOUR = 1;                      // compile error: Cannot assign to constant 'HOUR
 const TABLE = HashMap();       // compile error: a call needs the program to run
 ```
 
-Anything that needs the program to run is a compile error: function, method and class calls, reading a variable, `this`, field and map access, and assignment. A type error such as `const BAD = 1 + "a";` is also a compile error, reported with the message the VM would raise at runtime. Arithmetic matches runtime results, so `1 / 0` folds to positive infinity (see open question 4).
+Anything that needs the program to run is a compile error: function, method and class calls, reading a variable, `this`, field and map access, and assignment. A type error such as `const BAD = 1 + "a";` is also a compile error, reported with the message the VM would raise at runtime. Arithmetic matches runtime results, so `1 / 0` folds to positive infinity (see settled question 4).
 
 ### Scope
 
@@ -64,7 +64,7 @@ fun outer() {
 }
 ```
 
-`const` is not allowed as an unbraced branch or loop body, matching `var`, or in a `for` initializer, since the increment would have to assign it. `const` becomes a reserved word, so a script that uses `const` as a variable name stops compiling.
+`const` is not allowed as an unbraced branch or loop body, matching `var`, or in a `for` initializer, since the increment would have to assign it. A `const` initializer reports one error and the rest of the loop is read as if it said `var`, so a JavaScript habit does not cause follow-on errors. `const` becomes a reserved word, so a script that uses `const` as a variable name stops compiling.
 
 ### Constants stay out of the globals table
 
@@ -90,7 +90,7 @@ The compiler folds an initializer by compiling it normally, evaluating the bytec
    - `namedVariable` for a non-constant name, with a "cannot call" message when `(` follows it
    - `call`, for a call on a parenthesized value such as `(1)()`
    - `dot` and `subscript`, for access on a literal such as `"key".size`, with the message `Constant expression cannot access fields or map entries.`
-   - `this`
+   - `this`, which resolves through `namedVariable` like a name
 
    Because names are checked first, `HashMap()` and `person.name` report at the name.
 3. Evaluate the emitted bytes with a small stack evaluator, `foldConstant`. It accepts only:
@@ -149,8 +149,12 @@ References to a constant compile to values, never to global references, so `-lin
 | `const LIMIT = 3;` after `var LIMIT` | `[line 2] Error at 'LIMIT': Cannot redeclare variable 'LIMIT' as a constant.` |
 | `const LIMIT = 3;` after a function that uses `LIMIT` | `[line 2] Error at 'LIMIT': Constant 'LIMIT' must be declared before any code that uses its name.` |
 | `{ const A = 1; const A = 2; }` | `[line 1] Error at 'A': Already a variable with this name in this scope.` |
-| `for (const i = 0; i < 3; i = i + 1)` | `[line 1] Error at 'const': Expect expression.` |
-| `var const = 1;` | `[line 1] Error at 'const': Expect variable name.` |
+| `const F = (1)();` | `[line 1] Error at '(': Constant expression cannot call a value.` |
+| `const S = "key".size;` | `[line 1] Error at '.': Constant expression cannot access fields or map entries.` |
+| `const S = this;` in a method | `[line 1] Error at 'this': Constant expression cannot read variable 'this'.` |
+| `for (const i = 0; i < 3; i = i + 1)` | `[line 1] Error at 'const': Use 'var' in a for loop initializer, not 'const'.` |
+| `if (ready) const A = 1;` | `[line 1] Error at 'const': Expect expression.` |
+| `var const = 1;` | `[line 1] Error at 'const': Expect variable name.`, then `Expect constant name.`, as `var class = 1;` reports two errors today |
 
 All of them are compile errors with exit code 65. A folding type error points at the constant's name, because the evaluator works on bytecode and does not know which operator token produced the failing instruction. `this` outside a method keeps its existing error.
 
@@ -200,6 +204,8 @@ Add rows to `TestCLI` covering:
 
 Run the existing VM tests unchanged after extracting the operation helpers. Add a GC stress test that declares a string constant, forces collection between REPL inputs, and inlines it afterward. Extend `TestScannerKeywords` with `const`, and add a constants section to `testdata/smoke.zac`.
 
+The implementation added these as ten `TestCLI` rows, a `TestGlobalLint` row, `TestVMGCConstants` and three smoke checks. `TestVMGCConstants` fails if the collector stops treating `vm.constants` as a root, because strings compare by identity and a released constant would not equal a freshly interned copy.
+
 ## Size
 
 The estimate is about 150 lines of Go:
@@ -216,12 +222,14 @@ The estimate is about 150 lines of Go:
 
 Tests add about 110 lines, mostly `TestCLI` rows, and the language guide gains about 80 lines. That is roughly one and a half to two days of work, including review. The JavaScript-style design would take about one day, because it needs no folding.
 
-## Open questions
+The implementation came to about 290 lines of Go outside tests, about twice the estimate. Most of the difference is comments, the separate redeclaration messages and the shared operation helpers, which moved code out of the VM's dispatch loop instead of shrinking it.
 
-Constant values are settled: literals and constant expressions only, folded at compile time.
+## Settled questions
 
-1. **REPL redefinition.** Should a later REPL input be able to redeclare a constant? The plan assumes not, because earlier inputs keep the old inlined value.
-2. **Shadowing.** Should a local `var` or parameter be allowed to shadow a global constant (proposed, matching Go), or should lint warn about it? The plan assumes shadowing is allowed with no warning.
-3. **Naming.** Should constant names have to be uppercase, or should lint suggest it? The plan assumes no rule and no warning.
-4. **Division by zero.** Go rejects `const X = 1 / 0` at compile time. Should Zacscript do the same, or fold it to infinity as the VM computes at runtime (proposed), so that folding never changes a result?
-5. **Functions and classes.** Should `fun` and `class` declarations also become unassignable, as in Go? Today `fun f() {} f = 1;` works. The plan leaves them reassignable and treats this as a separate decision.
+Constant values were settled in the proposal: literals and constant expressions only, folded at compile time. The other questions were settled with the proposed answers when the feature was implemented.
+
+1. **A later REPL input cannot redeclare a constant.** It reports `Cannot redeclare constant`, and the original value stays, because functions from earlier inputs keep the old value inlined.
+2. **Shadowing is allowed with no warning.** A local `var`, `const` or parameter may hide a global constant, and an inner block may hide an outer one, as in Go.
+3. **There is no naming rule.** Constant names may use any case, and lint does not suggest uppercase.
+4. **Division by zero folds to infinity.** `const X = 1 / 0` is positive infinity, as the VM computes at runtime, so folding never changes a result. Go would reject it.
+5. **Functions and classes stay reassignable.** `fun f() {} f = 1;` still works. Making them unassignable is a separate decision.

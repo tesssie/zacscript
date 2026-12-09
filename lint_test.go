@@ -66,6 +66,11 @@ func TestGlobalLint(t *testing.T) {
 			"[line 1] Warning: Undefined global 'missing'.\n",
 		},
 		{
+			"constants are declarations and never warn",
+			"const LIMIT = 3;\nprint LIMIT;\nprint LIMTI;\n",
+			"[line 3] Warning: Undefined global 'LIMTI'. Did you mean 'LIMIT'?\n",
+		},
+		{
 			"local bindings apply only within their block",
 			"{ var local; local = 1; print local; }\nprint local;\n",
 			"[line 2] Warning: Undefined global 'local'.\n",

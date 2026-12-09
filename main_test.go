@@ -262,6 +262,14 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(functionError, []byte("fun outer() { inner(); }\nfun inner() {\n  return nil + 1;\n}\nouter();\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	lateConstant := filepath.Join(dir, "late-constant.zac")
+	if err := os.WriteFile(lateConstant, []byte("fun reset() { LIMIT = 0; }\nconst LIMIT = 3;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	foldedConstant := filepath.Join(dir, "folded-constant.zac")
+	if err := os.WriteFile(foldedConstant, []byte("const HOUR = 60 * 60;\nprint HOUR;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	invalidReturn := filepath.Join(dir, "invalid-return.zac")
 	if err := os.WriteFile(invalidReturn, []byte("return 42;"), 0600); err != nil {
 		t.Fatal(err)
@@ -316,7 +324,7 @@ func TestCLI(t *testing.T) {
 				"PASS HashMaps\n" +
 				"PASS errors, rescue and retry\n" +
 				"PASS allocation pressure and retained graphs\n" +
-				"62\nALL CHECKS PASSED\n", ""},
+				"65\nALL CHECKS PASSED\n", ""},
 		{"operator precedence and associativity", nil, "-2 * 3 + 24 / 4 / 2 - 1\n", 0, "> -4\n> \n", ""},
 		{"long constant instruction", nil, strings.Repeat("1 + ", 256) + "1\n", 0, "> 257\n> \n", ""},
 		{"trace executes source", []string{"-trace"}, "2\n", 0, "> " + traceOutput + "> \n", ""},
@@ -477,6 +485,34 @@ func TestCLI(t *testing.T) {
 		{"oversized conditional final operand", nil, "false ? 0 : nil" + strings.Repeat(" == nil", 32768) + "\n", 0, "> > \n", "Error at ':': Too much code to jump over."},
 		{"conditional missing colon", nil, "1 ? 2\n", 0, "> > \n", "[line 2] Error at end: Expect ':' after the middle operand.\n"},
 		{"conditional missing final operand", nil, "1 ? 2 :\n", 0, "> > \n", "[line 2] Error at end: Expect expression.\n"},
+		{"constants fold before the program runs", nil, "const MINUTE = 60; const HOUR = 60 * MINUTE; const NAME = \"Hi \" + \"Tessy\"; const BIG = (HOUR > 100) and \"big\" or \"small\"; const PICK = false ? 1 : -2; const INF = 1 / 0; print HOUR; print NAME == \"Hi Tessy\"; print BIG; print PICK; print INF == 1 / 0; print !NAME;\n", 0, "> 3600\ntrue\nbig\n-2\ntrue\nfalse\n> \n", ""},
+		{"constants are block scoped and can be shadowed", nil, "const N = 1; { const N = 2; print N; { var N = 3; print N; } print N; } fun f(N) { return N; } print f(4); print N; { const LOCAL = 5; } print LOCAL;\n", 0, "> 2\n3\n2\n4\n1\n> \n", "[line 1] Runtime error: Undefined variable 'LOCAL'."},
+		{"nested functions and case labels use constants", nil, "const TEN = 10; fun outer() { const STEP = 2; fun inner(n) { return n * STEP; } return inner(5); } switch (outer()) { case TEN: print \"ten\"; default: print \"other\"; }\n", 0, "> ten\n> \n", ""},
+		{"assigning a constant is a compile error", nil, "const LIMIT = 3; fun reset() { LIMIT = 4; }\n", 0, "> > \n", "[line 1] Error at 'LIMIT': Cannot assign to constant 'LIMIT'.\n"},
+		{"constants cannot be redeclared across inputs", nil, "const LIMIT = 3;\nvar LIMIT = 4;\nfun LIMIT() {}\nclass LIMIT {}\nconst LIMIT = 5;\nLIMIT = 6;\nprint LIMIT;\n", 0, "> > > > > > > 3\n> \n", "" +
+			"[line 1] Error at 'LIMIT': Cannot redeclare constant 'LIMIT'.\n" +
+			"[line 1] Error at 'LIMIT': Cannot redeclare constant 'LIMIT'.\n" +
+			"[line 1] Error at 'LIMIT': Cannot redeclare constant 'LIMIT'.\n" +
+			"[line 1] Error at 'LIMIT': Cannot redeclare constant 'LIMIT'.\n" +
+			"[line 1] Error at 'LIMIT': Cannot assign to constant 'LIMIT'.\n"},
+		{"names used earlier cannot become constants", nil, "var A = 1;\nconst A = 2;\nfun f() { B = 1; }\nconst B = 2;\nprint C + ;\nconst C = 3;\n{ const A = 4; print A; }\n", 0, "> > > > > > > 4\n> \n", "" +
+			"[line 1] Error at 'A': Cannot redeclare variable 'A' as a constant.\n" +
+			"[line 1] Error at 'B': Constant 'B' must be declared before any code that uses its name.\n" +
+			"[line 1] Error at ';': Expect expression.\n" +
+			"[line 1] Error at 'C': Constant 'C' must be declared before any code that uses its name.\n"},
+		{"constants commit when their input compiles", nil, "const W = 5; print nil + 1;\nprint W;\nconst V = 1; print 1 +;\nprint V;\n", 0, "> > 5\n> > > \n", "[line 1] Error at ';': Expect expression.\n[line 1] Runtime error: Undefined variable 'V'."},
+		{"constant expressions reject runtime work", nil, "const T = HashMap();\nvar rate = 2; const R = rate * 2;\nconst S = \"key\".size;\nconst F = (1)();\nconst BAD = 1 + \"a\";\nconst LIMIT;\nfor (const i = 0; i < 3; i = i + 1) print i;\nif (true) const A = 1;\n{ const D = 1; const D = 2; }\n", 0, "> > > > > > > > > > \n", "" +
+			"[line 1] Error at 'HashMap': Constant expression cannot call 'HashMap'.\n" +
+			"[line 1] Error at 'rate': Constant expression cannot read variable 'rate'.\n" +
+			"[line 1] Error at '.': Constant expression cannot access fields or map entries.\n" +
+			"[line 1] Error at '(': Constant expression cannot call a value.\n" +
+			"[line 1] Error at 'BAD': Operands must be two numbers or two strings.\n" +
+			"[line 1] Error at ';': Expect '=' after constant name.\n" +
+			"[line 1] Error at 'const': Use 'var' in a for loop initializer, not 'const'.\n" +
+			"[line 1] Error at 'const': Expect expression.\n" +
+			"[line 1] Error at 'D': Already a variable with this name in this scope.\n"},
+		{"constant used before its declaration", []string{lateConstant}, "", 65, "", "[line 2] Error at 'LIMIT': Constant 'LIMIT' must be declared before any code that uses its name.\n"},
+		{"trace shows the folded constant", []string{"-trace", foldedConstant}, "", 0, "stack:\n0000    2 OP_CONSTANT         2 '3600'\nstack: [ 3600 ]\n0002    | OP_PRINT\n3600\nstack:\n0003    | OP_HALT\n", ""},
 		{"trailing input", nil, "1 2\n", 0, "> > \n", "[line 1] Error at '2': Expect end of expression.\n"},
 		{"missing file", []string{filepath.Join(dir, "missing.zac")}, "", 74, "", "Could not read file"},
 		{"directory is not a script", []string{dir}, "", 74, "", "Could not read file"},

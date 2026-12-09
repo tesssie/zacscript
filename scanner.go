@@ -61,6 +61,7 @@ const TokenRescue TokenType = 52
 const TokenRetry TokenType = 53
 const TokenLeftBracket TokenType = 54
 const TokenRightBracket TokenType = 55
+const TokenConst TokenType = 56
 
 type Token struct {
 	Type   TokenType
@@ -357,6 +358,9 @@ func (s *Scanner) identifierType() TokenType {
 	case 'c':
 		if s.Current-s.Start > 1 && s.Source[s.Start+1] == 'a' {
 			return s.checkKeyword(2, 2, "se", TokenCase)
+		}
+		if s.Current-s.Start > 1 && s.Source[s.Start+1] == 'o' {
+			return s.checkKeyword(2, 3, "nst", TokenConst)
 		}
 		return s.checkKeyword(1, 4, "lass", TokenClass)
 	case 'd':

@@ -99,6 +99,9 @@ func (vm *VM) visitRoots(visit func(Value)) {
 			visitRoot(binding.value)
 		}
 	}
+	for _, value := range vm.constants { // Later inputs still inline these.
+		visitRoot(value)
+	}
 	for _, chunk := range []*Chunk{vm.Chunk, vm.compiling} {
 		if chunk != nil {
 			for _, value := range chunk.Constants.Values {

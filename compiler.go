@@ -35,6 +35,13 @@ type parser struct {
 	// Only straight-line class bindings in this compilation are trusted.
 	// Calls and global writes invalidate them; no stale REPL state is retained.
 	knownClasses map[string]*ObjClass
+	// folding is set while a constant's initializer compiles.
+	folding bool
+	// Global constants declared by this input, committed to vm.constants
+	// only if the whole input compiles.
+	pendingConstants map[string]Value
+	// Global names this input defines with var, fun or class.
+	definedGlobals map[string]bool
 }
 
 // Function-local state must not leak across nested declarations. Scanner and
@@ -49,6 +56,14 @@ type functionCompiler struct {
 	rescue       *jumpTarget
 	handlerDepth int
 	initializer  bool
+	// Constants have no stack slot, so they live apart from locals.
+	constants []namedConstant
+}
+
+type namedConstant struct {
+	name  string
+	depth int
+	value Value
 }
 
 type jumpTarget struct {
@@ -108,7 +123,8 @@ func ruleFor(kind TokenType) parseRule {
 func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	vm.compiling = chunk
 	defer func() { vm.compiling = nil }()
-	p := parser{functionCompiler: &functionCompiler{chunk: chunk}, scanner: NewScanner(source), vm: vm, lint: lint, knownClasses: make(map[string]*ObjClass)}
+	p := parser{functionCompiler: &functionCompiler{chunk: chunk}, scanner: NewScanner(source), vm: vm, lint: lint,
+		knownClasses: make(map[string]*ObjClass), pendingConstants: make(map[string]Value), definedGlobals: make(map[string]bool)}
 	p.advance()
 	if p.current.Type == TokenEOF {
 		p.advance()
@@ -116,7 +132,7 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	}
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenConst, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
@@ -137,6 +153,12 @@ func (p *parser) finish(opcode byte) bool {
 	if p.hadError {
 		return false
 	}
+	if p.vm.constants == nil {
+		p.vm.constants = make(map[string]Value)
+	}
+	for name, value := range p.pendingConstants {
+		p.vm.constants[name] = value
+	}
 	p.chunk.Write(opcode, p.previous.Line)
 	return true
 }
@@ -148,6 +170,8 @@ func (p *parser) declaration() {
 		p.classDeclaration()
 	} else if p.match(TokenVar) {
 		p.varDeclaration()
+	} else if p.match(TokenConst) {
+		p.constDeclaration()
 	} else {
 		p.statement()
 	}
@@ -266,6 +290,188 @@ func (p *parser) varDeclaration() {
 	p.consume(TokenSemicolon, "Expect ';' after variable declaration.")
 	if !p.panicMode {
 		p.defineVariable(name)
+	}
+}
+
+// constDeclaration computes the value while compiling. Every later use of
+// the name compiles to that value, so the VM never sees the constant.
+func (p *parser) constDeclaration() {
+	p.consume(TokenIdentifier, "Expect constant name.")
+	if p.panicMode {
+		return
+	}
+	name := p.previous
+	if p.scopeDepth > 0 {
+		if p.declaredInScope(name) {
+			return
+		}
+	} else if message := p.globalConstantConflict(name.Lexeme); message != "" {
+		p.errorAt(name, message)
+		return
+	}
+	p.consume(TokenEqual, "Expect '=' after constant name.")
+	if p.panicMode {
+		return
+	}
+	value, ok := p.constantExpression(name)
+	p.consume(TokenSemicolon, "Expect ';' after constant declaration.")
+	if !ok || p.panicMode {
+		return
+	}
+	if p.scopeDepth > 0 {
+		p.constants = append(p.constants, namedConstant{name: name.Lexeme, depth: p.scopeDepth, value: value})
+		return
+	}
+	p.pendingConstants[name.Lexeme] = value
+	if p.lint != nil {
+		p.lint.declarations[name.Lexeme] = struct{}{} // Offer it in "Did you mean" suggestions.
+	}
+}
+
+// globalConstantConflict explains why a top-level name cannot become a
+// constant. Code compiled earlier refers to a global binding by ID, and a
+// constant has none, so a name any earlier code used is off limits.
+func (p *parser) globalConstantConflict(name string) string {
+	if _, ok := p.globalConstant(name); ok {
+		return "Cannot redeclare constant '" + name + "'."
+	}
+	id, used := p.vm.globals.ids[name]
+	if p.definedGlobals[name] || used && p.vm.globals.bindings[id].defined {
+		return "Cannot redeclare variable '" + name + "' as a constant."
+	}
+	if used {
+		return "Constant '" + name + "' must be declared before any code that uses its name."
+	}
+	return ""
+}
+
+// constantExpression compiles the initializer as usual, evaluates the
+// bytecode it emitted, and then removes that bytecode. The source is still
+// read once, with no syntax tree.
+func (p *parser) constantExpression(name Token) (Value, bool) {
+	start := len(p.chunk.Code)
+	p.folding = true
+	p.parsePrecedence(precAssignment)
+	p.folding = false
+	if p.panicMode {
+		p.chunk.truncate(start)
+		return Value{}, false
+	}
+	value, message := p.foldConstant(start)
+	p.chunk.truncate(start)
+	if message != "" {
+		// The bytecode no longer knows which operator failed, so point at the name.
+		p.errorAt(name, message)
+		return Value{}, false
+	}
+	return value, true
+}
+
+// foldConstant runs the instructions a constant expression can emit. The
+// folding hooks have already rejected any source that needs more.
+func (p *parser) foldConstant(start int) (Value, string) {
+	code := p.chunk.Code
+	var stack []Value
+	for ip := start; ip < len(code); {
+		instruction := code[ip]
+		ip++
+		top := len(stack) - 1
+		switch instruction {
+		case OpConstant:
+			stack = append(stack, p.chunk.Constants.Values[code[ip]])
+			ip++
+		case OpConstantLong:
+			index, _ := p.chunk.readOperand(ip, 3)
+			stack = append(stack, p.chunk.Constants.Values[index])
+			ip += 3
+		case OpNil:
+			stack = append(stack, Value{})
+		case OpTrue, OpFalse:
+			stack = append(stack, BoolValue(instruction == OpTrue))
+		case OpPop:
+			stack = stack[:top]
+		case OpJump, OpJumpIfFalse:
+			distance, _ := p.chunk.readOperand(ip, 2)
+			ip += 2
+			if instruction == OpJump || stack[top].isFalsey() {
+				ip += distance
+			}
+		case OpNegate, OpNot:
+			result, message := unaryOperation(instruction, stack[top])
+			if message != "" {
+				return Value{}, message
+			}
+			stack[top] = result
+		case OpEqual, OpNotEqual, OpAdd, OpSubtract, OpMultiply, OpDivide, OpLess, OpGreater, OpLessEqual, OpGreaterEqual:
+			left, right := stack[top-1], stack[top]
+			var result Value
+			if instruction == OpAdd && left.kind == stringKind && right.kind == stringKind {
+				// Both operands are in the constant pool. Put the result there
+				// too before anything else allocates, so the collector keeps it.
+				result = p.vm.intern(left.object.text+right.object.text, false)
+				p.chunk.AddConstant(result)
+			} else {
+				var message string
+				if result, message = binaryOperation(instruction, left, right); message != "" {
+					return Value{}, message
+				}
+			}
+			stack = append(stack[:top-1], result)
+		default:
+			return Value{}, "Constant expression is not supported."
+		}
+	}
+	return stack[len(stack)-1], ""
+}
+
+// resolveConstant finds the constant a name refers to. A variable in a
+// deeper scope, or in a nearer function, hides an outer constant.
+func (p *parser) resolveConstant(name Token) (Value, bool) {
+	for compiler := p.functionCompiler; compiler != nil; compiler = compiler.enclosing {
+		localDepth := -1
+		for i := len(compiler.locals) - 1; i >= 0; i-- {
+			if compiler.locals[i].name == name.Lexeme {
+				localDepth = compiler.locals[i].depth
+				break
+			}
+		}
+		for i := len(compiler.constants) - 1; i >= 0; i-- {
+			if constant := compiler.constants[i]; constant.name == name.Lexeme {
+				if constant.depth > localDepth {
+					return constant.value, true
+				}
+				break
+			}
+		}
+		if localDepth >= 0 {
+			return Value{}, false
+		}
+	}
+	return p.globalConstant(name.Lexeme)
+}
+
+func (p *parser) globalConstant(name string) (Value, bool) {
+	if value, ok := p.pendingConstants[name]; ok {
+		return value, true
+	}
+	value, ok := p.vm.constants[name]
+	return value, ok
+}
+
+func (p *parser) emitValue(value Value, line int) {
+	switch value.kind {
+	case nilKind:
+		p.chunk.Write(OpNil, line)
+	case boolKind:
+		if value.boolean {
+			p.chunk.Write(OpTrue, line)
+		} else {
+			p.chunk.Write(OpFalse, line)
+		}
+	default:
+		if err := p.chunk.WriteConstant(value, line); err != nil {
+			p.errorAt(p.previous, err.Error())
+		}
 	}
 }
 
@@ -434,11 +640,8 @@ func (p *parser) emitNameInstruction(short, long byte, name Token) {
 }
 
 func (p *parser) declareLocal(name Token) bool {
-	for i := len(p.locals) - 1; i >= 0 && p.locals[i].depth == p.scopeDepth; i-- {
-		if p.locals[i].name == name.Lexeme {
-			p.errorAt(name, "Already a variable with this name in this scope.")
-			return false
-		}
+	if p.declaredInScope(name) {
+		return false
 	}
 	if len(p.locals) > maxLongOperand {
 		p.errorAt(name, "Too many local variables in scope.")
@@ -446,6 +649,24 @@ func (p *parser) declareLocal(name Token) bool {
 	}
 	p.locals = append(p.locals, local{name: name.Lexeme, depth: p.scopeDepth})
 	return true
+}
+
+// declaredInScope reports a variable or constant with this name in the
+// innermost scope.
+func (p *parser) declaredInScope(name Token) bool {
+	for i := len(p.locals) - 1; i >= 0 && p.locals[i].depth == p.scopeDepth; i-- {
+		if p.locals[i].name == name.Lexeme {
+			p.errorAt(name, "Already a variable with this name in this scope.")
+			return true
+		}
+	}
+	for i := len(p.constants) - 1; i >= 0 && p.constants[i].depth == p.scopeDepth; i-- {
+		if p.constants[i].name == name.Lexeme {
+			p.errorAt(name, "Already a variable with this name in this scope.")
+			return true
+		}
+	}
+	return false
 }
 
 func (p *parser) synchronize() {
@@ -461,7 +682,7 @@ func (p *parser) synchronize() {
 			return
 		}
 		switch p.current.Type {
-		case TokenClass, TokenFun, TokenVar, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenBegin, TokenRetry, TokenPrint, TokenReturn, TokenLeftBrace:
+		case TokenClass, TokenFun, TokenVar, TokenConst, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenBegin, TokenRetry, TokenPrint, TokenReturn, TokenLeftBrace:
 			return
 		}
 		p.advance()
@@ -544,6 +765,11 @@ func (p *parser) forStatement() {
 	switch {
 	case p.match(TokenSemicolon):
 	case p.match(TokenVar):
+		p.varDeclaration()
+	case p.match(TokenConst):
+		// The increment would assign it. Read it as a var so the rest of the
+		// loop parses normally and this is the only error.
+		p.ruleError(p.previous, "Use 'var' in a for loop initializer, not 'const'.")
 		p.varDeclaration()
 	default:
 		p.parsePrecedence(precAssignment)
@@ -789,6 +1015,9 @@ func (p *parser) blockContents() {
 func (p *parser) endScope(firstLocal int) {
 	p.popLocals(firstLocal, p.previous.Line)
 	p.locals = p.locals[:firstLocal]
+	for len(p.constants) > 0 && p.constants[len(p.constants)-1].depth == p.scopeDepth {
+		p.constants = p.constants[:len(p.constants)-1]
+	}
 	p.scopeDepth--
 }
 
@@ -858,7 +1087,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	}
 	// Leave statement boundaries for synchronization.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenFun, TokenReturn, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenConst, TokenFun, TokenReturn, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 		p.errorAt(p.current, "Expect expression.")
 		return
 	}
@@ -910,6 +1139,22 @@ func (p *parser) variable(canAssign bool) {
 }
 
 func (p *parser) namedVariable(name Token, canAssign bool) {
+	if value, ok := p.resolveConstant(name); ok {
+		if canAssign && p.current.Type == TokenEqual {
+			p.errorAt(name, "Cannot assign to constant '"+name.Lexeme+"'.")
+			return
+		}
+		p.emitValue(value, name.Line)
+		return
+	}
+	if p.folding {
+		action := "read variable"
+		if p.current.Type == TokenLeftParen {
+			action = "call"
+		}
+		p.errorAt(name, fmt.Sprintf("Constant expression cannot %s '%s'.", action, name.Lexeme))
+		return
+	}
 	slot := p.resolveLocal(name)
 	get, set := OpGetGlobal, OpSetGlobal
 	if slot >= 0 {
@@ -963,6 +1208,11 @@ func (p *parser) resolveLocal(name Token) int {
 
 func (p *parser) emitGlobal(opcode byte, name Token) {
 	if opcode == OpDefineGlobal {
+		if _, ok := p.globalConstant(name.Lexeme); ok {
+			p.errorAt(name, "Cannot redeclare constant '"+name.Lexeme+"'.")
+			return
+		}
+		p.definedGlobals[name.Lexeme] = true
 		delete(p.knownClasses, name.Lexeme)
 	} else if opcode == OpSetGlobal {
 		clear(p.knownClasses)
@@ -1022,6 +1272,10 @@ func (p *parser) grouping() {
 }
 
 func (p *parser) call() {
+	if p.folding {
+		p.errorAt(p.previous, "Constant expression cannot call a value.")
+		return
+	}
 	count := p.argumentList()
 	if !p.panicMode {
 		p.chunk.Write(OpCall, p.previous.Line)
@@ -1050,6 +1304,10 @@ func (p *parser) argumentList() int {
 }
 
 func (p *parser) dot(canAssign bool) {
+	if p.folding {
+		p.errorAt(p.previous, "Constant expression cannot access fields or map entries.")
+		return
+	}
 	p.consume(TokenIdentifier, "Expect property name after '.'.")
 	if p.panicMode {
 		return
@@ -1073,6 +1331,10 @@ func (p *parser) dot(canAssign bool) {
 }
 
 func (p *parser) subscript(canAssign bool) {
+	if p.folding {
+		p.errorAt(p.previous, "Constant expression cannot access fields or map entries.")
+		return
+	}
 	p.parsePrecedence(precAssignment)
 	p.consume(TokenRightBracket, "Expect ']' after field name.")
 	end := p.previous

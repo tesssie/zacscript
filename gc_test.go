@@ -51,6 +51,36 @@ func TestVMGCDelegates(t *testing.T) {
 	})
 }
 
+func TestVMGCConstants(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		// Folding concatenates under stress collection. The global result is
+		// held only by the VM's constant table once this input's chunk is gone.
+		if vm.Interpret(`const GREETING = "Hi " + "Te" + "ssy";`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("constant setup failed")
+		}
+		for _, source := range []string{
+			`var result = GREETING == "Hi Te" + "ssy";`,
+			`var result = GREETING == "Hi Te" + "ssy";`,
+			`fun f() { const SUFFIX = "!" + "?"; return GREETING + SUFFIX; } result = f() == "Hi Tessy!" + "?"; f = nil;`,
+		} {
+			vm.collectGarbage()
+			// Strings compare by identity, so a released constant string would
+			// not equal the freshly interned one.
+			if vm.Interpret(source) != InterpretOK || vm.globals.bindings[vm.globals.ids["result"]].value != BoolValue(true) {
+				t.Fatal("inlined constant lost its string")
+			}
+			if vm.Interpret("") != InterpretOK {
+				t.Fatal("empty input failed")
+			}
+		}
+		vm.collectGarbage()
+		if vm.strings.lookup(StringValue("Hi Tessy"), hashString("Hi Tessy")) == nil {
+			t.Fatal("collector released a global constant's string")
+		}
+	})
+}
+
 func TestVMGCHashMaps(t *testing.T) {
 	withCollectors(t, func(t *testing.T, vm *VM) {
 		vm.stressGC = true

@@ -25,6 +25,12 @@ var chosen = false ? (skipped = 1) : 2;
 check(skipped == 0 and chosen == 2, "conditional short circuit");
 check((0 ? "zero" : "falsey") == "zero", "conditional truthiness");
 check((true ? 1 : false ? 2 : 3) == 1, "conditional groups right");
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
+const LABEL = "per " + "hour";
+check(HOUR == 3600 and LABEL == "per hour", "constants fold before the program runs");
+{ const HOUR = 1; check(HOUR == 1, "inner block shadows a constant"); }
+check(HOUR == 3600, "outer constant preserved");
 var scope = 7;
 { var scope = 11; check(scope == 11, "local shadowing"); }
 check(scope == 7, "outer scope preserved");

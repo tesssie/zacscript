@@ -27,6 +27,7 @@ type VM struct {
 	TraceExecution bool
 	strings        Table
 	globals        globalTable
+	constants      map[string]Value // Global constants; the compiler inlines them, so no instruction reads them.
 	handlers       []errorHandler
 	frames         []callFrame
 	compiling      *Chunk
@@ -525,28 +526,13 @@ func (vm *VM) run() InterpretResult {
 			if available < 1 {
 				return InterpretRuntimeError
 			}
-			operand := vm.pop()
-			if instruction == OpNot {
-				vm.push(BoolValue(operand.isFalsey()))
-			} else {
-				if operand.kind != numberKind {
-					errorMessage = "Operand must be a number."
-					break
-				}
-				vm.push(NumberValue(-operand.number))
+			result, message := unaryOperation(instruction, vm.pop())
+			if message != "" {
+				errorMessage = message
+				break
 			}
-		case OpEqual, OpNotEqual:
-			if available < 2 {
-				return InterpretRuntimeError
-			}
-			right := vm.pop()
-			left := vm.pop()
-			equal := left == right
-			if instruction == OpNotEqual {
-				equal = !equal
-			}
-			vm.push(BoolValue(equal))
-		case OpAdd, OpSubtract, OpMultiply, OpDivide, OpLess, OpGreater, OpLessEqual, OpGreaterEqual:
+			vm.push(result)
+		case OpEqual, OpNotEqual, OpAdd, OpSubtract, OpMultiply, OpDivide, OpLess, OpGreater, OpLessEqual, OpGreaterEqual:
 			if available < 2 {
 				return InterpretRuntimeError
 			}
@@ -562,32 +548,12 @@ func (vm *VM) run() InterpretResult {
 			}
 			vm.pop()
 			vm.pop()
-			if left.kind != numberKind || right.kind != numberKind {
-				errorMessage = "Operands must be numbers."
-				if instruction == OpAdd {
-					errorMessage = "Operands must be two numbers or two strings."
-				}
+			result, message := binaryOperation(instruction, left, right)
+			if message != "" {
+				errorMessage = message
 				break
 			}
-			a, b := left.number, right.number
-			switch instruction {
-			case OpAdd:
-				vm.push(NumberValue(a + b))
-			case OpSubtract:
-				vm.push(NumberValue(a - b))
-			case OpMultiply:
-				vm.push(NumberValue(a * b))
-			case OpDivide:
-				vm.push(NumberValue(a / b))
-			case OpLess:
-				vm.push(BoolValue(a < b))
-			case OpGreater:
-				vm.push(BoolValue(a > b))
-			case OpLessEqual:
-				vm.push(BoolValue(a <= b))
-			case OpGreaterEqual:
-				vm.push(BoolValue(a >= b))
-			}
+			vm.push(result)
 		case OpPop, OpPrint, OpReturn:
 			if available < 1 {
 				return InterpretRuntimeError
@@ -633,6 +599,53 @@ func (vm *VM) run() InterpretResult {
 		}
 	}
 	return InterpretRuntimeError
+}
+
+// unaryOperation and binaryOperation are shared by the VM and constant
+// folding, so a constant gets the same value or error it would at runtime.
+// The caller handles string concatenation, which allocates.
+func unaryOperation(instruction byte, operand Value) (Value, string) {
+	if instruction == OpNot {
+		return BoolValue(operand.isFalsey()), ""
+	}
+	if operand.kind != numberKind {
+		return Value{}, "Operand must be a number."
+	}
+	return NumberValue(-operand.number), ""
+}
+
+func binaryOperation(instruction byte, left, right Value) (Value, string) {
+	switch instruction {
+	case OpEqual:
+		return BoolValue(left == right), ""
+	case OpNotEqual:
+		return BoolValue(left != right), ""
+	}
+	if left.kind != numberKind || right.kind != numberKind {
+		if instruction == OpAdd {
+			return Value{}, "Operands must be two numbers or two strings."
+		}
+		return Value{}, "Operands must be numbers."
+	}
+	a, b := left.number, right.number
+	switch instruction {
+	case OpAdd:
+		return NumberValue(a + b), ""
+	case OpSubtract:
+		return NumberValue(a - b), ""
+	case OpMultiply:
+		return NumberValue(a * b), ""
+	case OpDivide:
+		return NumberValue(a / b), ""
+	case OpLess:
+		return BoolValue(a < b), ""
+	case OpGreater:
+		return BoolValue(a > b), ""
+	case OpLessEqual:
+		return BoolValue(a <= b), ""
+	default:
+		return BoolValue(a >= b), ""
+	}
 }
 
 // All calls share frame/arity checks. Methods differ only in slot zero: it

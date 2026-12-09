@@ -106,6 +106,15 @@ func (c *Chunk) GetLine(offset int) (int, bool) {
 	return c.Lines[index].Line, true
 }
 
+// truncate drops the code from offset on. The constant pool keeps its
+// entries, so values added while that code was compiled stay reachable.
+func (c *Chunk) truncate(offset int) {
+	c.Code = c.Code[:offset]
+	for len(c.Lines) > 0 && c.Lines[len(c.Lines)-1].Offset >= offset {
+		c.Lines = c.Lines[:len(c.Lines)-1]
+	}
+}
+
 func (c *Chunk) AddConstant(value Value) int {
 	c.Constants.Write(value)
 	return len(c.Constants.Values) - 1

@@ -98,10 +98,10 @@ Space, tab, carriage return, newline and comments separate tokens. Error line nu
 These words belong to the language and cannot be ordinary variable names:
 
 ```text
-and     begin   case    class   default delegate else
-false   for     fun     if      next    nil      or
-print   rescue  retry   return  switch  this     true
-var     while
+and     begin   case    class   const   default delegate
+else    false   for     fun     if      next    nil
+or      print   rescue  retry   return  switch  this
+true    var     while
 ```
 
 `super` is an ordinary identifier. `HashMap`, `len` and the other built-in names are ordinary names, not keywords. `continue`, `break`, `catch` and `throw` have no special statement meaning.
@@ -209,6 +209,46 @@ This is called **scope**: where a name is visible. An inner name can temporarily
 An ordinary `{ statements }` block creates a scope. The braces around a class or switch body have their own syntax and are not ordinary statement blocks.
 
 Rule references: **VAL-01, SCOPE-01, SCOPE-02**.
+
+### Fix a value for good with `const`
+
+A constant is a name whose value never changes. The compiler works out the value before the program runs and puts it wherever the name appears.
+
+```javascript
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;        // 3600, worked out before the program runs
+const GREETING = "Hi " + "Tessy";
+const DEBUG = false;
+
+print HOUR;                      // prints: 3600
+HOUR = 1;                        // compile error: Cannot assign to constant 'HOUR'.
+```
+
+The value after `=` may use only:
+
+- `nil`, `true`, `false`, numbers and strings
+- constants declared earlier
+- `( )`, `-`, `!`, `+`, `*`, `/`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or` and `?:`
+
+Anything that needs the program to run is a compile error: calling a function or class such as `HashMap()`, reading a variable, `this`, and field or map access. So a constant holds only `nil`, a boolean, a number or a string, never a map or an object. A type error such as `const BAD = 1 + "a";` is a compile error with the message the program would have raised at runtime. Arithmetic matches runtime results, so `const INF = 1 / 0;` is positive infinity.
+
+Constants follow the same scope rules as `var`:
+
+- At the top level, `const` declares a global constant. Inside a block or function, the constant ends with the block.
+- An inner block may hide a constant with its own `var` or `const`, and a parameter may hide a global constant.
+- A function may use the constants of the function around it, even though closures are not supported yet.
+- Assigning to a constant is a compile error everywhere, including inside functions.
+
+A global constant must be declared before any code that uses its name, because the compiler reads the program once and cannot put in a value it has not seen yet:
+
+```javascript
+fun reset() { LIMIT = 0; }
+const LIMIT = 3;  // compile error: Constant 'LIMIT' must be declared before any code that uses its name.
+```
+
+A global constant cannot be declared again with `var`, `const`, `fun` or `class`, and a name already used as a global variable cannot become a constant. At the prompt these rules hold across inputs: a constant keeps its value for the rest of the session, and an input with a compile error adds no constants. `const` cannot be the body of an unbraced `if` or loop, or a `for` initializer.
+
+Rule references: **CONST-01, CONST-02, CONST-03, CONST-04, CONST-05**. Design details: [ADR 0006](adr/0006-add-constants.md).
 
 ### Numbers
 
@@ -671,6 +711,7 @@ The main deliberate additions are:
 - **Computed field names:** `person["na" + "me"]`.
 - **Field membership and deletion:** `hasField` and `delete`.
 - **HashMaps:** first-class maps, membership, length and deletion.
+- **Constants:** Go-style `const` names whose values the compiler works out before the program runs.
 - **Expression convenience:** a sole expression without `;` prints its answer, including in a file.
 - **More comment forms:** Go-style `/* ... */` block comments and a first-line `#!` shebang.
 - **Method forwarding:** named, replaceable parts declared with `delegate`, without inheritance or field promotion.
@@ -818,9 +859,9 @@ Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-a
 
 ## For maintainers: scope and test evidence
 
-This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
 
-The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, and EVAL-04 and EVAL-05 cover conditional expressions, for 60 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, and CONST-01 to CONST-05 cover constants, for 65 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
 
 Existing test entry points:
 
@@ -831,11 +872,12 @@ Existing test entry points:
 | Functions, objects and wide indexes | `TestVMFunctionChunks`, `TestVMFunctionConstantWidths`, `TestVMClassPropertyConstantWidths` |
 | Forwarding, replacement, ambiguity and contracts | `TestDelegationCLI`, `TestVMDelegationAcrossInputs`, `TestVMDelegateOperandWidths`, `TestVMGCDelegates` |
 | HashMaps and underlying tables | `TestVMHashMapMatchesGoMap`, `TestTableMatchesGoMap`, `TestTablePrimitiveKeys` |
+| Constants | Constant cases in `TestCLI`, `TestGlobalLint`, `TestVMGCConstants` |
 | Lint and internal bytecode | `TestGlobalLint`, VM tests and examples |
 | Limits and constants | Argument/local/jump/frame cases in `TestCLI`; `TestChunkWriteConstant` |
 | Memory preservation and reclamation | `gc_test.go`, `concurrent_gc_test.go`, `TestVMCollectsDiscardedStrings` |
 
-The smoke script checks 62 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
+The smoke script checks 65 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
 
 GitHub Actions runs vet, the full Go test suite and race checks on pushes and pull requests. Still needed: a reviewed test mapping for every rule, stronger diagnostic checks, bounded fuzz targets and the complete upstream-corpus inventory. Code coverage and this guide do not prove complete language conformance.
 
