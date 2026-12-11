@@ -138,10 +138,17 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
 			p.advance()
+			if vm.declarationsOnly {
+				p.chunk.truncate(0)
+				return p.finish(OpHalt)
+			}
 			return p.finish(OpReturn)
 		}
 		p.consume(TokenSemicolon, "Expect end of expression.")
 		p.chunk.Write(OpPop, p.previous.Line)
+		if vm.declarationsOnly {
+			p.chunk.truncate(0)
+		}
 		p.synchronize()
 	}
 	for p.current.Type != TokenEOF {
@@ -165,6 +172,16 @@ func (p *parser) finish(opcode byte) bool {
 }
 
 func (p *parser) declaration() {
+	// Under -test, top-level code other than fun, class and const is still
+	// compiled, so its errors are reported, and then its bytecode is dropped.
+	if p.vm.declarationsOnly && p.function == nil && p.scopeDepth == 0 {
+		switch p.current.Type {
+		case TokenFun, TokenClass, TokenConst:
+		default:
+			start := len(p.chunk.Code)
+			defer p.chunk.truncate(start)
+		}
+	}
 	if p.match(TokenFun) {
 		p.funDeclaration()
 	} else if p.match(TokenClass) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +275,43 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(failedAssert, []byte("var balance = 5;\nassert balance >=\n  10;\nprint 99;\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	docTests := filepath.Join(dir, "doc-tests.zac")
+	if err := os.WriteFile(docTests, []byte(`/// Returns the 2% fee.
+/// assert fee(100) == 2;
+fun fee(amount) { return amount * 0.02; }
+const LIMIT = 10 * 100;
+class Account {
+  init(owner) { this.balance = 0; }
+  /// assert Account("Zac").balance == 0;
+  deposit(amount) { this.balance = this.balance + amount; }
+}
+/// var a = Account("Zac"); a.deposit(50); assert a.balance == 50;
+/// assert LIMIT == 1000, "constants are visible";
+/// assertion examples like this line are documentation.
+var price = 250;
+print "/// assert false;";
+/* /// assert false; */
+print fee(price);
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	failingDocTests := filepath.Join(dir, "failing-doc-tests.zac")
+	if err := os.WriteFile(failingDocTests, []byte(`/// assert fee(100) == 2;
+/// assert fee(50) == 2;
+fun fee(amount) { return amount * 0.02; }
+var price = 250;
+fun total() { return price + fee(price); }
+/// assert total() == 255;
+/// var shared = 1; assert shared == 1;
+/// assert shared == 1, "each test starts fresh";
+/// assert nosuch(;
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	brokenDocTests := filepath.Join(dir, "broken-doc-tests.zac")
+	if err := os.WriteFile(brokenDocTests, []byte("/// assert true;\nvar x = 1\nprint x;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	invalidReturn := filepath.Join(dir, "invalid-return.zac")
 	if err := os.WriteFile(invalidReturn, []byte("return 42;"), 0600); err != nil {
 		t.Fatal(err)
@@ -521,6 +559,16 @@ func TestCLI(t *testing.T) {
 		{"failed assertion uses its message and call frames", nil, "fun withdraw(amount) { assert amount > 0, \"amount must be positive\"; } withdraw(0);\n", 0, "> > \n", "[line 1] Runtime error: Assertion failed: amount must be positive.\n[line 1] in withdraw()\n[line 1] in script\nRuntime error while executing source.\n"},
 		{"failed assertion without a message repeats its condition", nil, "assert nil;\nassert false, \"Stop!\";\n", 0, "> > > \n", "[line 1] Runtime error: Assertion failed: nil.\nRuntime error while executing source.\n[line 1] Runtime error: Assertion failed: Stop!\nRuntime error while executing source.\n"},
 		{"failed assertion ends a script at its line", []string{failedAssert}, "", 70, "", "[line 2] Runtime error: Assertion failed: balance >= 10.\nRuntime error while executing source.\n"},
+		{"a normal run ignores doc tests", []string{docTests}, "", 0, "/// assert false;\n5\n", ""},
+		{"-test runs doc tests with only declarations", []string{"-test", docTests}, "", 0, "4 passed.\n", ""},
+		{"-test reports failing doc tests at their file lines", []string{"-test", failingDocTests}, "", 1, "2 passed, 4 failed.\n", "" +
+			"[line 2] Runtime error: Assertion failed: fee(50) == 2.\nFAIL line 2: assert fee(50) == 2;\n" +
+			"[line 5] Runtime error: Undefined variable 'price'.\n[line 5] in total()\n[line 6] in script\nFAIL line 6: assert total() == 255;\n" +
+			"[line 8] Runtime error: Undefined variable 'shared'.\nFAIL line 8: assert shared == 1, \"each test starts fresh\";\n" +
+			"[line 9] Error at ';': Expect expression.\nFAIL line 9: assert nosuch(;\n"},
+		{"-test reports compile errors in skipped lines", []string{"-test", brokenDocTests}, "", 65, "", "[line 3] Error at 'print': Expect ';' after variable declaration.\n"},
+		{"-test on a file without tests", []string{"-test", comments}, "", 0, "0 passed.\n", ""},
+		{"-test needs a file", []string{"-test"}, "", 64, "", "Usage: zacscript [-trace] [-lint] [path]\n       zacscript -test [-trace] path\n"},
 		{"rescue handles a failed assertion", nil, "begin { assert false, \"nope\"; } rescue { print \"rescued\"; } print \"after\";\n", 0, "> rescued\nafter\n> \n", ""},
 		{"assertion syntax errors", nil, "assert;\nassert true, 42;\nvar ok = assert true;\nassert true\n", 0, "> > > > > \n", "" +
 			"[line 1] Error at ';': Expect expression.\n" +
@@ -556,8 +604,10 @@ func TestCLI(t *testing.T) {
 			if got, want := strings.Contains(stderr.String(), "Warning:"), strings.Contains(test.stderrPart, "Warning:"); got != want {
 				t.Errorf("lint warning present = %t, want %t", got, want)
 			}
-			if got, want := strings.Contains(stderr.String(), "Runtime error while executing source."), strings.Contains(test.stderrPart, "Runtime error:"); got != want {
-				t.Errorf("runtime-failure phrase present = %t, want %t", got, want)
+			// Under -test, a FAIL line replaces the runtime-failure phrase.
+			wantPhrase := strings.Contains(test.stderrPart, "Runtime error:") && !slices.Contains(test.args, "-test")
+			if got := strings.Contains(stderr.String(), "Runtime error while executing source."); got != wantPhrase {
+				t.Errorf("runtime-failure phrase present = %t, want %t", got, wantPhrase)
 			}
 		})
 	}

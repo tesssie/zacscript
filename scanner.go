@@ -82,6 +82,14 @@ type Scanner struct {
 	Current int // Next byte to examine.
 	Line    int // Current source line, starting at 1.
 	modes   []scannerMode
+	// docComments lists the "///" comments skipped so far, for -test.
+	docComments []docComment
+}
+
+// docComment is one "///" comment line, with the text after the slashes.
+type docComment struct {
+	line int
+	text string
 }
 
 // NewScanner skips a "#!" line at the very start of source, so scripts can
@@ -248,8 +256,12 @@ func (s *Scanner) skipWhitespace() (int, bool) {
 		case '/':
 			switch s.peekNext() {
 			case '/':
+				start := s.Current
 				for s.peek() != '\n' && !s.isAtEnd() {
 					s.advance()
+				}
+				if text, ok := strings.CutPrefix(s.Source[start:s.Current], "///"); ok {
+					s.docComments = append(s.docComments, docComment{line: s.Line, text: strings.TrimSpace(text)})
 				}
 			case '*':
 				opening := s.Line

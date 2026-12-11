@@ -35,7 +35,9 @@ type VM struct {
 	nextGC         uint64
 	stressGC       bool
 	lintDelegates  bool
-	dispatchDepth  int
+	// For -test: compile only top-level fun, class and const declarations.
+	declarationsOnly bool
+	dispatchDepth    int
 	// Internal opt-in experiment. Set before the VM's first allocation;
 	// nil retains the synchronous collector and its allocation layout.
 	concurrent *concurrentCollector

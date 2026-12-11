@@ -17,7 +17,8 @@ Start with the examples. Read the precise details and testing notes at the end w
 | [Functions](#functions) | Parameters, calls, return values and current limitations |
 | [Classes and objects](#classes-and-objects) | Classes, instances, initializers, methods and fields |
 | [Collections](#collections) | HashMaps, keys, membership and deletion |
-| [Error handling](#error-handling) | Compile/runtime errors, `begin`, `rescue` and `retry` |
+| [Error handling](#error-handling) | Compile/runtime errors, `begin`, `rescue`, `retry` and `assert` |
+| [Tests](#tests) | Tests in `///` comments and running them with `-test` |
 | [Built-in functions](#built-in-functions) | The functions Zacscript provides |
 
 After the language sections, see [differences from Lox](#what-zacscript-does-differently-from-lox), [unsupported features](#what-you-cannot-use-yet), and [precise details](#precise-details) such as limits, CLI behavior and GC.
@@ -86,6 +87,8 @@ print total;                    // prints: 3
 `//` starts a comment that lasts to the end of the line. `/*` starts a block comment that ends at the next `*/`, so it can span lines or sit in the middle of an expression. Block comments do not nest: in `/* a /* b */ c */`, the comment ends after `b`, and `c */` is ordinary code. A file that ends before the closing `*/` fails with `Unterminated block comment.`, reported on the line where the comment opened. Inside a string, `//`, `/*` and `*/` are ordinary text.
 
 A first line starting with `#!` is skipped, so a script can run directly as `./script.zac` on systems that support it. Each prompt input counts as a first line, so the prompt ignores one too. `#` anywhere else is a compile error, `Unexpected '#'. Use // for comments.`, and stays reserved for later syntax.
+
+A comment starting with `///` can hold a test; see [Tests](#tests).
 
 Rule references: **LEX-07, LEX-08, LEX-09**.
 
@@ -708,6 +711,55 @@ Without a message, the error repeats the condition as written: `Assertion failed
 
 Rule references: **ASSERT-01, ASSERT-02**. Design details: [ADR 0010](adr/0010-add-assertions.md).
 
+## Tests
+
+### Write tests in `///` comments
+
+```javascript
+/// Returns the 2% fee on an amount.
+/// assert fee(100) == 2;
+/// assert fee(0) == 0;
+fun fee(amount) {
+  return amount * 0.02;
+}
+
+print fee(250);
+```
+
+A comment that starts with `///` is a doc comment. A doc comment that contains an `assert` statement is a test. A test can hold several statements on its one line, such as `/// var a = Account("Zac"); a.deposit(50); assert a.balance == 50;`. Other doc comments, including ones that only use words such as "assertion", are documentation.
+
+**A normal run ignores tests**, because they are comments: `go run . bank.zac` prints `5`. Tests can sit anywhere in the file, including inside a class body. `///` inside a string or a block comment is not a test.
+
+Rule reference: **TEST-01**.
+
+### Run them with `-test`
+
+```sh
+go run . -test bank.zac
+```
+
+`-test` works the way Rust runs documentation tests. It keeps the file's top-level `fun`, `class` and `const` declarations and skips every other top-level line, so `print fee(250);` and any top-level `var` do not run. Each test then runs in a fresh interpreter with only those declarations, so one test cannot change what another sees. A test that needs a value creates it on its own line. A function that reads a skipped global fails inside the test with `Undefined variable`.
+
+Skipped lines are still compiled, so a mistake anywhere in the file stops `-test` with exit code 65 before any test runs.
+
+Rule reference: **TEST-02**.
+
+### Reading test results
+
+With every test passing, `-test` prints only the count, such as `3 passed.`, and exits with 0. A failed test shows its error, then a `FAIL` line with the test's line in the file:
+
+```text
+[line 2] Runtime error: Assertion failed: fee(50) == 2.
+FAIL line 2: assert fee(50) == 2;
+2 passed, 1 failed.
+```
+
+Any error in a test counts as a failure: a failed assertion, another runtime error, or a compile error in the test line. The summary goes to standard output, and the exit code is 1, so scripts and CI can tell failed tests apart from a broken program (65 or 70). A file without tests prints `0 passed.`
+
+To test a file and run it only when every test passes: `go run . -test app.zac && go run . app.zac`.
+
+Rule reference: **TEST-03**. Design details: [ADR 0012](adr/0012-add-tests-in-comments.md).
+
 ## Built-in functions
 
 | Function | What it does |
@@ -736,6 +788,7 @@ The main deliberate additions are:
 - **Field membership and deletion:** `hasField` and `delete`.
 - **HashMaps:** first-class maps, membership, length and deletion.
 - **Assertions:** `assert` checks a condition every time and can never be switched off.
+- **Tests in comments:** `/// assert ...;` lines are tests that `-test` runs, as Rust runs documentation tests.
 - **Constants:** Go-style `const` names whose values the compiler works out before the program runs.
 - **Expression convenience:** a sole expression without `;` prints its answer, including in a file.
 - **More comment forms:** Go-style `/* ... */` block comments and a first-line `#!` shebang.
@@ -839,6 +892,7 @@ Put flags before the script path: `go run . -lint example.zac` or `go run . -tra
 
 - `-trace` shows the stack and instructions before execution.
 - `-lint` adds advisory undefined-global warnings for successfully compiled files, sometimes suggesting a similar name. It also warns about ambiguous forwarded names when class declarations execute. It does not stop execution, change name resolution, check receiver types or apply to interactive input.
+- `-test` runs a file's `///` tests instead of the file (see [Tests](#tests)). It needs a file path and ignores `-lint`.
 - `-h` or `-help` displays help successfully.
 - Options stop being parsed at the first positional path.
 
@@ -847,6 +901,7 @@ The interactive prompt displays `>` followed by a space. Globals survive across 
 | Built executable exit code | Meaning |
 |---|---|
 | 0 | Success |
+| 1 | A test failed under `-test` |
 | 64 | Invalid flags or usage |
 | 65 | Lexical or compile error |
 | 70 | Unhandled runtime failure |
@@ -883,9 +938,9 @@ Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-a
 
 ## For maintainers: scope and test evidence
 
-This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), assertions from [ADR 0010](adr/0010-add-assertions.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), assertions from [ADR 0010](adr/0010-add-assertions.md), tests in comments from [ADR 0012](adr/0012-add-tests-in-comments.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
 
-The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, CONST-01 to CONST-05 cover constants, and ASSERT-01 and ASSERT-02 cover assertions, for 67 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, CONST-01 to CONST-05 cover constants, ASSERT-01 and ASSERT-02 cover assertions, and TEST-01 to TEST-03 cover tests in comments, for 70 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
 
 Existing test entry points:
 
@@ -898,6 +953,7 @@ Existing test entry points:
 | HashMaps and underlying tables | `TestVMHashMapMatchesGoMap`, `TestTableMatchesGoMap`, `TestTablePrimitiveKeys` |
 | Constants | Constant cases in `TestCLI`, `TestGlobalLint`, `TestVMGCConstants` |
 | Assertions | Assertion cases in `TestCLI`; `testdata/smoke.zac` |
+| Tests in comments | Doc test cases in `TestCLI` |
 | Lint and internal bytecode | `TestGlobalLint`, VM tests and examples |
 | Limits and constants | Argument/local/jump/frame cases in `TestCLI`; `TestChunkWriteConstant` |
 | Memory preservation and reclamation | `gc_test.go`, `concurrent_gc_test.go`, `TestVMCollectsDiscardedStrings` |

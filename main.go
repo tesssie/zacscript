@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 func main() {
 	flags := flag.NewFlagSet("zacscript", flag.ContinueOnError)
 	trace := flags.Bool("trace", false, "show the stack and each instruction before execution")
 	lint := flags.Bool("lint", false, "warn about undefined globals and ambiguous forwarding in script files")
+	test := flags.Bool("test", false, "run the file's /// assert tests instead of the file")
 	flags.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: zacscript [-trace] [-lint] [path]")
+		fmt.Fprintln(os.Stderr, "       zacscript -test [-trace] path")
 	}
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		if err == flag.ErrHelp {
@@ -23,6 +26,13 @@ func main() {
 	}
 
 	vm := VM{TraceExecution: *trace}
+	switch {
+	case *test && flags.NArg() == 1:
+		os.Exit(runTests(flags.Arg(0), *trace))
+	case *test:
+		flags.Usage()
+		os.Exit(64)
+	}
 	switch flags.NArg() {
 	case 0:
 		repl(&vm)
@@ -69,6 +79,71 @@ func runFile(vm *VM, path string, lintEnabled bool) {
 	case InterpretRuntimeError:
 		reportRuntimeError()
 		os.Exit(70)
+	}
+}
+
+// runTests runs each "/// assert" comment line as a test, the way Rust runs
+// doc tests. Before each test, a new VM defines only the file's top-level
+// fun, class and const declarations, so tests cannot affect each other.
+// It returns the exit code: 0 all passed, 1 a test failed, 65 or 70 when the
+// file itself fails to compile or to set up.
+func runTests(path string, trace bool) int {
+	source, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not read file %q: %v\n", path, err)
+		return 74
+	}
+	setup := func() (*VM, InterpretResult) {
+		vm := &VM{TraceExecution: trace, declarationsOnly: true}
+		result := vm.interpretSource(string(source), nil)
+		vm.declarationsOnly = false
+		return vm, result
+	}
+	switch _, result := setup(); result {
+	case InterpretCompileError:
+		return 65
+	case InterpretRuntimeError:
+		reportRuntimeError()
+		return 70
+	}
+
+	// The file compiled, so scanning it again reaches EOF without errors.
+	scanner := NewScanner(string(source))
+	for scanner.ScanToken().Type != TokenEOF {
+	}
+	passed, failed := 0, 0
+	for _, comment := range scanner.docComments {
+		if !hasAssert(comment.text) {
+			continue // Documentation, not a test.
+		}
+		vm, _ := setup()
+		// Leading newlines make errors report the comment's line in the file.
+		if vm.interpretSource(strings.Repeat("\n", comment.line-1)+comment.text, nil) == InterpretOK {
+			passed++
+		} else {
+			failed++
+			fmt.Fprintf(os.Stderr, "FAIL line %d: %s\n", comment.line, comment.text)
+		}
+	}
+	if failed > 0 {
+		fmt.Printf("%d passed, %d failed.\n", passed, failed)
+		return 1
+	}
+	fmt.Printf("%d passed.\n", passed)
+	return 0
+}
+
+// hasAssert reports whether text contains the assert keyword, which makes a
+// "///" comment line a test. Words such as "assertion" do not count.
+func hasAssert(text string) bool {
+	scanner := NewScanner(text)
+	for {
+		switch scanner.ScanToken().Type {
+		case TokenAssert:
+			return true
+		case TokenEOF:
+			return false
+		}
 	}
 }
 
