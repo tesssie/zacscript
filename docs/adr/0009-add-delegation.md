@@ -144,7 +144,7 @@ print car.hp;       // runtime error: Undefined property 'hp'. Car forwards only
 | `car.describe()` | `Car`, the outer method wins | `Car` | `Car`, the outer method wins |
 | `car.hp` | `300`, fields are promoted | compile error, write `car.engine.hp` | runtime error with a hint, write `car.engine.hp` |
 | `Engine` and a `Radio` part both define `stop` | error only where `car.Stop()` is called | no clash, `Car` forwards the one it chooses | error only where `car.stop()` is called, unless `Car` lists `stop` for one part |
-| `car.fly()`, which no part defines | compile error | compile error | runtime error, a compile error once the verification ADR lands |
+| `car.fly()`, which no part defines | compile error | compile error | runtime error, a compile error once phase 2 lands |
 | A part of a part, such as `car.engine.starter` | promoted through every level | forwarded by hand at each level | forwarded level by level, nearest wins |
 
 Zacscript follows Go in how calls are forwarded and found, and follows Rust in keeping a part's fields behind its name.
@@ -177,7 +177,7 @@ Zacscript's own rules:
 - **The class's own methods come first.** If `Car` and `Engine` both define `start`, `car.start()` runs `Car.start`. Naming `start` in the engine's list is then a compile error.
 - **No forwarding of the initializer.** Calling `Car(...)` runs only `Car`'s own `init`.
 - **Reserved words change.** `delegate` becomes a reserved word, and `super` stops being one. Nothing in the repository uses `delegate` as a name, and every other Zacscript keyword is reserved, so `delegate` is not a soft keyword.
-- **Compile-time checks come in two phases.** A class naming itself, a class with delegates but no `init`, and bad method lists are compile errors with this ADR. Missing and ambiguous calls become compile errors with the verification ADR.
+- **Compile-time checks come in two phases.** A class naming itself, a class with delegates but no `init`, and bad method lists are compile errors with this ADR. Missing and ambiguous calls become compile errors in phase 2.
 
 What this ADR does not do:
 
@@ -337,7 +337,7 @@ car.start();                 // error
 Car delegates start to both engine and motor. Define start in Car, or call engine.start() or motor.start() directly.
 ```
 
-With this ADR alone, an ambiguous call is always a runtime error. Once the verification ADR lands, it becomes a compile error when the receiver's class is known and closed, and computed names such as `car["st" + "art"]()` stay runtime errors. A compile error knows the receiver's variable name, so its hint reads `call car.engine.start() or car.motor.start()`. At deeper levels, the message names the paths, such as `engine.starter and motor`.
+With this ADR alone, an ambiguous call is always a runtime error. Once phase 2 lands, it becomes a compile error when the receiver's class is known and closed, and computed names such as `car["st" + "art"]()` stay runtime errors. A compile error knows the receiver's variable name, so its hint reads `call car.engine.start() or car.motor.start()`. At deeper levels, the message names the paths, such as `engine.starter and motor`.
 
 Defining `start` in `Car` settles the conflict, because the class's own method is found at an earlier level. An own field named `start` also settles it, for that instance. A method list settles it too: `delegate engine: Engine (start);` sends `car.start()` to the engine, because a listed name beats an unlisted delegate at the same level. `-lint` also warns at the class declaration when two delegates at the same level both forward a method the class does not define and no list settles, so the conflict shows up before any call reaches it.
 
@@ -483,10 +483,10 @@ The compiler rejects these when it can prove them:
 - **Missing methods.** Such as `car.fly()` when no class in Car's chain defines `fly`, reported with the runtime error's text.
 - **Ambiguous calls.** As described above.
 
-The last two need the receiver's class, and they need to know that no own field with that name exists. Today any field can be added at runtime and shadows methods, and the compiler rarely knows a receiver's class. Typed receivers and closed classes come from the [verification ADR](0010-add-verification.md), so delegation lands in two phases:
+The last two need the receiver's class, and they need to know that no own field with that name exists. Today any field can be added at runtime and shadows methods, and the compiler rarely knows a receiver's class. Typed receivers come from [ADR 0011](0011-add-optional-types.md), which leaves out closed classes, so those need a later ADR. Delegation therefore lands in two phases:
 
 1. **This ADR alone.** Syntax, forwarding, method lists, the lookup rules, the self-delegation, missing-`init` and method list compile errors, every runtime check, and the `-lint` warnings.
-2. **With verification.** Missing and ambiguous calls on a known, closed receiver class become compile errors.
+2. **With types and closed classes.** Missing and ambiguous calls on a known, closed receiver class become compile errors.
 
 The compiler remembers only earlier, straight-line top-level class declarations in the current compilation. Calls and global writes invalidate this information, and it is not retained across REPL inputs. If the compiler cannot establish the target class, the VM checks listed names when the declaration executes. This avoids rejecting valid programs based on stale class names. With `-lint`, ambiguous names are reported when the class declaration executes, before any call reaches the conflict, using the actual class objects.
 
@@ -628,13 +628,13 @@ The source-level contract is exercised through `TestDelegationCLI`, with REPL re
 
 Phase 1 changes the scanner, class compiler, bytecode, method dispatch, property assignment and deletion, and string-collector roots. `delegation.go` owns declared-method resolution, structural method checks, cycle checks and forwarding diagnostics. No separate type checker or variable annotations are introduced.
 
-Phase 2's receiver-aware compile-time checks remain part of the verification proposal. Forwarding does not depend on accepting that proposal.
+Phase 2's receiver-aware compile-time checks wait for ADR 0011 and a later ADR that adds closed classes. Forwarding does not depend on accepting that proposal.
 
 ## Open questions
 
-1. **Where types are required.** For phase 2, should types be required everywhere, as in Go, or only at delegation boundaries? The [verification ADR](0010-add-verification.md) asks the same question for the whole language, and both should share one answer.
+1. **Where types are required.** For phase 2, should types be required everywhere, as in Go, or only at delegation boundaries? [ADR 0011](0011-add-optional-types.md) proposes optional types for the whole language, with delegate fields as the only place a type is required, and both should share one answer.
 
-   Phase 1 requires a class name only on delegate declarations. It supplies the promised method names; it does not fix a variable's type. `var car = Car(Engine());` stays valid, and no variable, parameter or return annotation syntax is added here. Any broader typing policy belongs to the verification ADR.
+   Phase 1 requires a class name only on delegate declarations. It supplies the promised method names; it does not fix a variable's type. `var car = Car(Engine());` stays valid, and no variable, parameter or return annotation syntax is added here. Any broader typing policy belongs to ADR 0011.
 
   - **Static types throughout the language.** Go can infer local variable types, so static typing does not require annotations on every variable. A similar system could catch more call mistakes before execution, but would need rules for reassignment, dynamic fields and computed access. This ADR does not introduce that system.
   - **Class contracts on delegate fields only.** The current choice keeps variables dynamic and catches incompatible parts when assigned. Missing or ambiguous calls still fail at runtime. Structural compatibility checks method names, not signatures or return types.
