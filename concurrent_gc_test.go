@@ -121,13 +121,13 @@ func TestConcurrentGCInstanceMutation(t *testing.T) {
 					return saved;
 				}
 				head.fn = make();
-				make = nil;
+				var make = nil;
 				class Visitor {
 					init(target) { this.target = target; }
 					visit() { return this.target.dynamicKey; }
 				}
 				head.method = Visitor(head).visit;
-				Visitor = nil;
+				var Visitor = nil;
 				if (head.method() != "fieldValue") missing;
 				head.map = HashMap();
 				head.map["computed" + "Key"] = "map" + "Value";
@@ -161,7 +161,7 @@ func TestConcurrentGCInstanceMutation(t *testing.T) {
 					t.Fatalf("discarded field value %q survived later collections", text)
 				}
 			}
-			if vm.Interpret(`head = nil; Node = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			if vm.Interpret(`var head = nil; var Node = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
 				t.Fatal("could not release cyclic graph")
 			}
 			vm.collectGarbage()

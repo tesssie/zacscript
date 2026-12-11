@@ -6,7 +6,7 @@
 
 > **Trust but verify.** A Zacscript program hands work to functions, methods and [delegates](0009-add-delegation.md) without proving anything in advance, and checks the result wherever the programmer says it matters.
 
-This ADR adds the basic check, `assert`. [ADR 0011](0011-add-optional-types.md) adds optional types, which are assertions the language writes for you, and [ADR 0012](0012-add-tests-in-comments.md) adds tests written as assertions in comments. Together they are the minimal form of verification. Proving programs correct before they run, as Verus, Gobra and VeGo do, is a possible later step (see Alternatives).
+This ADR adds the basic check, `assert`. [ADR 0011](0011-add-optional-types.md) adds types the TypeScript way, which are checks the language writes for you, and [ADR 0012](0012-add-tests-in-comments.md) adds tests written as assertions in comments. Together they are the minimal form of verification. Proving programs correct before they run, as Verus, Gobra and VeGo do, is a possible later step (see Alternatives).
 
 ## Context
 

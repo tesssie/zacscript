@@ -27,6 +27,14 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return constantInstruction("OP_CONSTANT_LONG", chunk, offset, 3)
 	case OpAssert:
 		return constantInstruction("OP_ASSERT", chunk, offset, 3)
+	case OpCheckType:
+		index, ok := chunk.readOperand(offset+1, 3)
+		if !ok || index >= len(chunk.typeChecks) {
+			fmt.Printf("%-16s <invalid type check>\n", "OP_CHECK_TYPE")
+		} else {
+			fmt.Printf("%-16s %d %s: %s\n", "OP_CHECK_TYPE", index, chunk.typeChecks[index].name, chunk.typeChecks[index].typ)
+		}
+		return offset + 4
 	case OpClass:
 		return constantInstruction("OP_CLASS", chunk, offset, 1)
 	case OpClassLong:

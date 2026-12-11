@@ -113,8 +113,7 @@ func (c *ObjClass) delegateField(name string) *classDelegate {
 
 func (d *classDelegate) check(value Value) string {
 	if value.kind != instanceKind {
-		kind := map[valueKind]string{nilKind: "nil", numberKind: "num", boolKind: "bool", stringKind: "str", classKind: "class", functionKind: "fun", boundMethodKind: "fun", nativeKind: "fun", hashMapKind: "map"}[value.kind]
-		return fmt.Sprintf("Field '%s' expects %s, got %s.", d.field, d.typeName, kind)
+		return fmt.Sprintf("Field '%s' expects %s, got %s.", d.field, d.typeName, valueTypeName(value))
 	}
 	class := value.instance.class
 	if message, ok := d.checked[class]; ok {
@@ -125,20 +124,12 @@ func (d *classDelegate) check(value Value) string {
 		required = d.class.methodNames()
 	}
 	message := ""
-	for _, name := range required {
-		// An ambiguous name is not a callable promise of the declared class.
-		// Keep its ambiguity for lookup, without rejecting unrelated methods.
-		if len(d.class.resolve(name).paths) > 1 {
-			continue
-		}
-		r := class.resolve(name)
-		if r.depth < 0 || len(r.paths) > 1 {
-			message = fmt.Sprintf("Field '%s' expects %s, but %s has no method %s.", d.field, d.typeName, class.name.text, name)
-			if len(r.paths) > 1 {
-				message = fmt.Sprintf("Field '%s' expects %s, but %s has an ambiguous method %s.", d.field, d.typeName, class.name.text, name)
-			}
-			break
-		}
+	// An ambiguous name is not a callable promise of the declared class.
+	// Keep its ambiguity for lookup, without rejecting unrelated methods.
+	if name, ambiguous := missingMethod(d.class, class, required); ambiguous {
+		message = fmt.Sprintf("Field '%s' expects %s, but %s has an ambiguous method %s.", d.field, d.typeName, class.name.text, name)
+	} else if name != "" {
+		message = fmt.Sprintf("Field '%s' expects %s, but %s has no method %s.", d.field, d.typeName, class.name.text, name)
 	}
 	if d.checked == nil {
 		d.checked = make(map[*ObjClass]string)

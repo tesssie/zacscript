@@ -15,6 +15,7 @@ Start with the examples. Read the precise details and testing notes at the end w
 | [Conditions](#conditions) | Choosing work with `if`, `else` and `switch` |
 | [Loops](#loops) | Repeating work with `while`, `for` and `next` |
 | [Functions](#functions) | Parameters, calls, return values and current limitations |
+| [Types](#types) | Parameter and return types, inference, and when types are checked |
 | [Classes and objects](#classes-and-objects) | Classes, instances, initializers, methods and fields |
 | [Collections](#collections) | HashMaps, keys, membership and deletion |
 | [Error handling](#error-handling) | Compile/runtime errors, `begin`, `rescue`, `retry` and `assert` |
@@ -162,7 +163,7 @@ print isFinished; // prints: false
 print result;     // prints: nil
 ```
 
-Use `var`, a space, a valid name, `=`, a starting value, then `;`. You do **not** write `bool`, `int` or `string` as a type annotation, and Go's `:=` declaration syntax is not supported.
+Use `var`, a space, a valid name, `=`, a starting value, then `;`. You do not need to write a type: the starting value gives the variable its type (see the next sections and [Types](#types)). Go's `:=` declaration syntax is not supported.
 
 ### Leaving out the starting value gives `nil`
 
@@ -176,17 +177,29 @@ print result; // prints: 42
 
 `var result;` declares the variable with `nil`. Later, `result = 42;` updates it. Use `var` to declare a name; use `=` without `var` to update an existing variable.
 
-### A variable can later hold a different kind of value
+### A variable keeps the type of its first value
 
 ```javascript
 var answer = 42;
-print answer; // prints: 42
-
-answer = "forty-two";
-print answer; // prints: forty-two
+answer = 43;          // fine: still a number
+answer = "forty-two"; // compile error: answer is num, so it cannot hold str.
 ```
 
-This is **dynamic typing**: `answer` is not permanently restricted to the type of its first value. That does not make every operation valid: for example, `1 + "2"` is a runtime error, not an automatic conversion.
+The first value fixes the variable's type, as in TypeScript and Go. Use a second name for a value of another kind.
+
+A variable is **flexible**, holding any value as in earlier versions, when it starts without a value or with a value whose type the compiler cannot know, such as a HashMap entry:
+
+```javascript
+var result;              // flexible
+result = 42;
+result = "forty-two";    // fine
+
+var price = prices["tea"]; // flexible
+```
+
+Write a type to fix a flexible variable, as in `var result: str?;` (see [Types](#types)). Operations still need matching types: `1 + "2"` is a compile error, not an automatic conversion.
+
+Rule reference: **TYPE-02**.
 
 Reading an undefined global or assigning to one raises a runtime error. Assignment does not create a variable.
 
@@ -420,7 +433,7 @@ fun add(a, b) {
 print add(2, 3); // prints: 5
 ```
 
-`a` and `b` are the function's parameters. A call supplies arguments for them. The argument count must match exactly; `add(2)` is a runtime error. Arguments are evaluated left to right before the runtime argument-count check.
+`a` and `b` are the function's parameters. A call supplies arguments for them. The argument count must match exactly. `add(2)` is a compile error when `add` was declared earlier in the same input; otherwise the count is checked when the call runs, after the arguments are evaluated left to right.
 
 `return value;` ends the current function immediately. `return;` and reaching the end return `nil`. Each call has its own local variables. A `return` exits any loops and protected blocks inside that function as well. You cannot use `return` at the top level of a script.
 
@@ -455,6 +468,69 @@ Global recursion and mutual recursion are allowed, provided the required globals
 
 Rule references: **FUN-01, FUN-02, FUN-03, FUN-04**.
 
+## Types
+
+### Write types on parameters and return values
+
+```javascript
+fun fee(amount: num): num {
+  return amount * 0.02;
+}
+
+var total = fee(100); // total is num, worked out from fee's return type
+var note: str?;       // a variable without a starting value
+```
+
+Write `name: type` after a parameter or variable name, and `: type` after a function's parameter list for its return value. Ordinary variables get their type from their first value, so most code needs types only on functions. An initializer cannot declare a return type.
+
+| Type | Holds |
+|---|---|
+| `num`, `str`, `bool` | A number, a string, a boolean |
+| `map` | A HashMap |
+| `fun` | Anything callable: a function, a saved method, a built-in or a class |
+| A class name, such as `Engine` | An instance of that class, or of any class that answers every method of it |
+
+A trailing `?` also allows `nil`, as in `str?`. Without it, `nil` is rejected. Type names are not keywords: they mean types only after `:`, so a variable named `str` still works.
+
+Rule reference: **TYPE-01**.
+
+### Mistakes between known types stop the program before it runs
+
+```javascript
+fun fee(amount: num): num { return amount * 0.02; }
+
+fee("ten");        // compile error: fee expects amount to be num, got str.
+fee(1, 2);         // compile error: Expected 1 arguments but got 2.
+var count = 5;
+count = "five";    // compile error: count is num, so it cannot hold str.
+print "Score: " + 95; // compile error: Operands must be two numbers or two strings.
+```
+
+The compiler knows the type of literals, constants, variables with a fixed type, `this`, operator results, calls to functions declared earlier with a return type, calls to classes, and the built-ins `clock`, `len`, `HashMap`, `has` and `hasField`. When both sides of a store, argument, return or operator have known types that do not match, the file does not start: exit code 65. The compiler reports every such mistake it finds, not only the first. Storing a value of a known non-instance type in a delegate field, such as `car.engine = "V8";`, is a compile error too.
+
+Rule reference: **TYPE-03**.
+
+### Values of unknown type are checked while running
+
+```javascript
+var prices = HashMap();
+prices["tea"] = "cheap";
+fee(prices["tea"]); // Runtime error: fee expects amount to be num, got str.
+```
+
+A HashMap entry, a field, a method call's result and an untyped function's result have no type the compiler can know. Zacscript checks them where they reach a typed place: a typed parameter when the function starts, a typed function's result when it returns (including reaching the end with `nil`), and a variable with a fixed type when it is assigned. A global's fixed type is also checked when code compiled before its declaration, or at an earlier prompt input, assigns it. Redeclaring a global with `var`, `fun` or `class` gives it a new type.
+
+A failed check is an ordinary runtime error with exit code 70, and `rescue` can handle it. No setting turns type checks off.
+
+A class type accepts an instance of that class, or of a class that answers all of its methods, the same rule a delegate field uses. So a `Car` that delegates to an `Engine` can be passed where an `Engine` is expected:
+
+```javascript
+fun service(e: Engine) { return e.start(); }
+print service(Car()); // works: Car answers start through its engine
+```
+
+Rule reference: **TYPE-04**. Design details: [ADR 0011](adr/0011-add-optional-types.md).
+
 ## Classes and objects
 
 ### A class describes objects; calling it creates one
@@ -486,7 +562,7 @@ class Person {
   greet() { return "Hello, " + this.name; }
 }
 
-var person = Person("Tessy");
+var person: Person? = Person("Tessy");
 var sayHello = person.greet;
 person = nil;
 print sayHello(); // prints: Hello, Tessy
@@ -584,7 +660,7 @@ Rule reference: **OBJ-09**.
 
 Duplicate delegate fields, duplicate list entries, a name in two lists, an empty list, listed `init`, and a list naming an outer class's own method are compile errors. A class naming itself as its delegate type is also a compile error.
 
-Listed names must exist in the declared class. The compiler checks trustworthy earlier top-level declarations in the same compilation; calls and global writes discard that information. Otherwise the VM checks the list when the declaration executes. Class information is not carried between REPL inputs. Missing or ambiguous calls remain runtime errors, catchable with `rescue`; this feature adds no inferred static types.
+Listed names must exist in the declared class. The compiler checks trustworthy earlier top-level declarations in the same compilation; calls and global writes discard that information. Otherwise the VM checks the list when the declaration executes. Class information is not carried between REPL inputs. Missing or ambiguous calls remain runtime errors, catchable with `rescue`. A delegate field given a value of a known non-instance type, such as `car.engine = "V8";`, is a compile error (see [Types](#types)).
 
 `-lint` warns about ambiguous forwarded names when a class declaration executes, without rejecting the class. See [ADR 0009](adr/0009-add-delegation.md) for the design and diagnostics.
 
@@ -788,6 +864,7 @@ The main deliberate additions are:
 - **Field membership and deletion:** `hasField` and `delete`.
 - **HashMaps:** first-class maps, membership, length and deletion.
 - **Assertions:** `assert` checks a condition every time and can never be switched off.
+- **Types:** variables keep the type of their first value, functions can declare parameter and return types, and mismatches between known types are compile errors, the way TypeScript works. Values of unknown type are checked while running.
 - **Tests in comments:** `/// assert ...;` lines are tests that `-test` runs, as Rust runs documentation tests.
 - **Constants:** Go-style `const` names whose values the compiler works out before the program runs.
 - **Expression convenience:** a sole expression without `;` prints its answer, including in a file.
@@ -796,7 +873,7 @@ The main deliberate additions are:
 - **Larger indexes:** long constant/local instructions and a growing value stack.
 - **Different tooling/runtime choices:** opt-in lint and trace flags, elapsed-time `clock()`, extra runtime-error text, and GC integrated with Go.
 
-Saved methods and errors for missing properties are also in complete clox. They are **not** Zacscript-only additions. Empty programs succeeding, dynamic typing, nil defaults and most ordinary expression behavior also follow Lox.
+Saved methods and errors for missing properties are also in complete clox. They are **not** Zacscript-only additions. Empty programs succeeding, nil defaults and most ordinary expression behavior also follow Lox.
 
 Features missing from complete Lox are a separate matter: **closures and inheritance are not implemented**. That is a current limitation, not a claim that Lox itself lacks them.
 
@@ -804,7 +881,7 @@ Features missing from complete Lox are a separate matter: **closures and inherit
 
 - Closures and inheritance. `super` has no special meaning.
 - String interpolation such as `${value}`.
-- Static types, inferred static types or a separate integer type.
+- Union types such as `num | str`, typed maps, typed or declared fields, or a separate integer type.
 - Arrays, map literals, collection iteration or modules/imports.
 - Custom bracket-access behavior for user-defined classes.
 - Static methods, custom equality/hash behavior, general operator overloading or user-defined printing hooks.
@@ -938,9 +1015,9 @@ Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-a
 
 ## For maintainers: scope and test evidence
 
-This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), assertions from [ADR 0010](adr/0010-add-assertions.md), tests in comments from [ADR 0012](adr/0012-add-tests-in-comments.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), assertions from [ADR 0010](adr/0010-add-assertions.md), tests in comments from [ADR 0012](adr/0012-add-tests-in-comments.md), phase 1 types from [ADR 0011](adr/0011-add-optional-types.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
 
-The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, CONST-01 to CONST-05 cover constants, ASSERT-01 and ASSERT-02 cover assertions, and TEST-01 to TEST-03 cover tests in comments, for 70 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, CONST-01 to CONST-05 cover constants, ASSERT-01 and ASSERT-02 cover assertions, TEST-01 to TEST-03 cover tests in comments, and TYPE-01 to TYPE-04 cover types, for 74 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
 
 Existing test entry points:
 
@@ -954,11 +1031,12 @@ Existing test entry points:
 | Constants | Constant cases in `TestCLI`, `TestGlobalLint`, `TestVMGCConstants` |
 | Assertions | Assertion cases in `TestCLI`; `testdata/smoke.zac` |
 | Tests in comments | Doc test cases in `TestCLI` |
+| Types | `types:` cases in `TestCLI`; `testdata/smoke.zac` |
 | Lint and internal bytecode | `TestGlobalLint`, VM tests and examples |
 | Limits and constants | Argument/local/jump/frame cases in `TestCLI`; `TestChunkWriteConstant` |
 | Memory preservation and reclamation | `gc_test.go`, `concurrent_gc_test.go`, `TestVMCollectsDiscardedStrings` |
 
-The smoke script checks 66 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
+The smoke script checks 68 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
 
 GitHub Actions runs vet, the full Go test suite and race checks on pushes and pull requests. Still needed: a reviewed test mapping for every rule, stronger diagnostic checks, bounded fuzz targets and the complete upstream-corpus inventory. Code coverage and this guide do not prove complete language conformance.
 

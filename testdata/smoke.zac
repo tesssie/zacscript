@@ -4,7 +4,7 @@ var checks = 0;
 fun check(condition, label) {
   if (!condition) {
     print "FAIL: " + label;
-    nil + 1; // An unhandled runtime error gives the CLI a nonzero exit status.
+    missing; // An unhandled runtime error gives the CLI a nonzero exit status.
   }
   checks = checks + 1;
 }
@@ -129,7 +129,8 @@ check(car.honk() == "Beep" and car.start() == 13, "separate calls keep the outer
 car.engine = Engine(17);
 check(startEngine() == 17, "saved forwarder uses replacement part");
 var rejectedPart = false;
-begin { car.engine = nil; } rescue { rejectedPart = true; }
+var nothing; // Flexible, so the delegate field checks it while running.
+begin { car.engine = nothing; } rescue { rejectedPart = true; }
 check(rejectedPart and car.start() == 17, "failed replacement preserves part");
 print "PASS method forwarding";
 
@@ -165,7 +166,7 @@ var caught = 0;
 begin { person.absent; } rescue { caught = caught + 1; }
 begin { map["absent"]; } rescue { caught = caught + 1; }
 begin { map[0 / 0] = 1; } rescue { caught = caught + 1; }
-begin { subtract(1); } rescue { caught = caught + 1; }
+begin { map["function"](1); } rescue { caught = caught + 1; }
 begin { nil.field; } rescue { caught = caught + 1; }
 check(caught == 5, "recoverable field, map, key, arity and receiver errors");
 var attempts = 0;
@@ -177,7 +178,7 @@ begin {
   retry;
 }
 check(attempts == 2 and person.read() == 31, "retry after failed method call");
-fun fail() { return nil + 1; }
+fun fail() { return missing; }
 fun recover() { var preserved = 37; begin { fail(); } rescue { return preserved; } }
 check(recover() == 37, "callee unwinding preserves caller locals");
 fun recurse() { recurse(); }
@@ -186,14 +187,24 @@ begin { recurse(); } rescue { overflow = true; }
 check(overflow and subtract(8, 3) == 5, "recover from call stack overflow");
 print "PASS errors, rescue and retry";
 
+fun typedFee(amount: num): num { return amount * 0.02; }
+var inferred = typedFee(150);
+check(inferred == 3, "typed function and inferred variable");
+var untyped = HashMap();
+untyped["amount"] = "ten";
+var typeErrorRescued = false;
+begin { typedFee(untyped["amount"]); } rescue { typeErrorRescued = true; }
+check(typeErrorRescued, "rescue a type check that fails while running");
+print "PASS types";
+
 // Allocation pressure exercises live map/instance/method graphs through the
 // public CLI. Host-side GC tests separately verify collection and reclamation.
 map["ke" + "pt"] = "va" + "lue";
 person.map = map;
 map["person"] = person;
-person = nil;
-other = nil;
-saved = nil;
+var person = nil;
+var other = nil;
+var saved = nil;
 var garbage = "";
 for (var i = 0; i < 1500; i = i + 1) {
   garbage = garbage + "abcdefghijklmnopqrstuvwxyz012345";

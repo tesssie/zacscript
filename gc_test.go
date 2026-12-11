@@ -28,7 +28,7 @@ func TestVMGCDelegates(t *testing.T) {
 			class Electric { start() { return "electric"; } }
 			class Car { delegate engine: Engine (start); init(e) { this.engine=e; } }
 			var c=Car(Electric()); var saved=c.start;
-			Engine=nil; Electric=nil; Car=nil; c=nil;
+			var Engine=nil; var Electric=nil; var Car=nil; var c=nil;
 		`) != InterpretOK || vm.Interpret("") != InterpretOK {
 			t.Fatal("delegate setup failed")
 		}
@@ -62,7 +62,7 @@ func TestVMGCConstants(t *testing.T) {
 		for _, source := range []string{
 			`var result = GREETING == "Hi Te" + "ssy";`,
 			`var result = GREETING == "Hi Te" + "ssy";`,
-			`fun f() { const SUFFIX = "!" + "?"; return GREETING + SUFFIX; } result = f() == "Hi Tessy!" + "?"; f = nil;`,
+			`fun f() { const SUFFIX = "!" + "?"; return GREETING + SUFFIX; } result = f() == "Hi Tessy!" + "?"; var f = nil;`,
 		} {
 			vm.collectGarbage()
 			// Strings compare by identity, so a released constant string would
@@ -96,7 +96,7 @@ func TestVMGCHashMaps(t *testing.T) {
 			root["nested"] = HashMap();
 			root["nested"]["holder"] = Holder(root);
 			root["read"] = root["nested"]["holder"].read;
-			Holder = nil;
+			var Holder = nil;
 		`) != InterpretOK || vm.Interpret("") != InterpretOK {
 			t.Fatal("could not create cyclic map graph under stress GC")
 		}
@@ -128,7 +128,7 @@ func TestVMGCHashMaps(t *testing.T) {
 				t.Fatalf("deleted map entry retained %q", text)
 			}
 		}
-		if vm.Interpret(`root = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+		if vm.Interpret(`var root = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
 			t.Fatal("could not release cyclic map graph")
 		}
 		vm.collectGarbage()
@@ -149,8 +149,8 @@ func TestVMGCMethods(t *testing.T) {
 			var person = Person();
 			var saved = person.read;
 			person.cycle = saved;
-			person = nil;
-			Person = nil;
+			var person = nil;
+			var Person = nil;
 		`) != InterpretOK || vm.Interpret("") != InterpretOK {
 			t.Fatal("could not compile methods and retain only a bound receiver")
 		}
@@ -176,7 +176,7 @@ func TestVMGCMethods(t *testing.T) {
 			vm.globals.bindings[vm.globals.ids["result"]].value != BoolValue(true) {
 			t.Fatal("saved method did not retain its receiver and constants")
 		}
-		if vm.Interpret(`saved = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+		if vm.Interpret(`var saved = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
 			t.Fatal("could not release bound method")
 		}
 		vm.collectGarbage()
@@ -197,8 +197,8 @@ func TestVMGCFunctions(t *testing.T) {
 				return saved;
 			}
 			box.fn = maker();
-			maker = nil;
-			Box = nil;
+			var maker = nil;
+			var Box = nil;
 		`) != InterpretOK {
 			t.Fatal("could not compile and return a nested function under stress GC")
 		}
@@ -227,7 +227,7 @@ func TestVMGCFunctions(t *testing.T) {
 			vm.globals.bindings[vm.globals.ids["result"]].value != BoolValue(true) {
 			t.Fatal("function did not survive across submissions and collections")
 		}
-		if vm.Interpret(`box = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+		if vm.Interpret(`var box = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
 			t.Fatal("could not release the field-rooted function")
 		}
 		vm.collectGarbage()
@@ -245,6 +245,7 @@ func TestVMGCFunctionFrames(t *testing.T) {
 				var garbage = "gar" + "bage";
 				return value == ("argu" + "ment");
 			}
+			var caller; // Flexible, so the running function can release itself.
 			fun caller() {
 				caller = nil;
 				return child("arg" + "ument") and "future" == ("fu" + "ture");
@@ -326,7 +327,7 @@ func TestVMGCInstanceGraphs(t *testing.T) {
 				node.previous = head;
 				head = node;
 			}
-			Node = nil;
+			var Node = nil;
 		`) != InterpretOK {
 			t.Fatal("could not construct deep, cyclic instance graph")
 		}
@@ -356,7 +357,7 @@ func TestVMGCInstanceGraphs(t *testing.T) {
 				t.Fatal("deleted field retained its string")
 			}
 		}
-		if vm.Interpret(`head = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+		if vm.Interpret(`var head = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
 			t.Fatal("could not release graph")
 		}
 		vm.collectGarbage()
@@ -433,14 +434,14 @@ func TestVMGCReleasesExitedScopes(t *testing.T) {
 		want         InterpretResult
 	}{
 		{"block", `{ var dead = "dis" + "card"; }`, InterpretOK},
-		{"function return", `fun gone() { var dead = "dis" + "card"; return; } gone(); gone = nil;`, InterpretOK},
+		{"function return", `fun gone() { var dead = "dis" + "card"; return; } gone(); var gone = nil;`, InterpretOK},
 		{"next", `for (var i = 0; i < 3; i = i + 1) { var dead = "dis" + "card"; next; }`, InterpretOK},
-		{"rescue", `begin { var dead = "dis" + "card"; nil + true; } rescue {}`, InterpretOK},
+		{"rescue", `begin { var dead = "dis" + "card"; missing; } rescue {}`, InterpretOK},
 		{"retry", `var attempted = false;
 		 begin { var dead = "dis" + "card";
-		   if (!attempted) { attempted = true; nil + true; }
+		   if (!attempted) { attempted = true; missing; }
 		 } rescue { retry; }`, InterpretOK},
-		{"runtime error", `{ var dead = "dis" + "card"; nil + true; }`, InterpretRuntimeError},
+		{"runtime error", `{ var dead = "dis" + "card"; missing; }`, InterpretRuntimeError},
 		{"compile error", `"discard"; var bad = ;`, InterpretCompileError},
 	} {
 		t.Run(test.name, func(t *testing.T) {

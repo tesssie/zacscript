@@ -57,6 +57,7 @@ const OpDelegate byte = 48
 const OpDelegateLong byte = 49
 const OpEndClass byte = 50
 const OpAssert byte = 51
+const OpCheckType byte = 52
 
 const maxLongOperand = 0xFFFFFF
 
@@ -66,11 +67,12 @@ type LineEntry struct {
 }
 
 type Chunk struct {
-	Code      []byte
-	Lines     []LineEntry
-	Constants ValueArray
-	globals   *globalTable
-	delegates []delegateSpec
+	Code       []byte
+	Lines      []LineEntry
+	Constants  ValueArray
+	globals    *globalTable
+	delegates  []delegateSpec
+	typeChecks []typedName // Operands of OP_CHECK_TYPE.
 }
 
 func (c *Chunk) readOperand(offset, width int) (int, bool) {

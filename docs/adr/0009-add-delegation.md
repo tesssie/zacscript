@@ -483,7 +483,7 @@ The compiler rejects these when it can prove them:
 - **Missing methods.** Such as `car.fly()` when no class in Car's chain defines `fly`, reported with the runtime error's text.
 - **Ambiguous calls.** As described above.
 
-The last two need the receiver's class, and they need to know that no own field with that name exists. Today any field can be added at runtime and shadows methods, and the compiler rarely knows a receiver's class. Typed receivers come from [ADR 0011](0011-add-optional-types.md), which leaves out closed classes, so those need a later ADR. Delegation therefore lands in two phases:
+The last two need the receiver's class, and they need to know that no own field with that name exists. Today any field can be added at runtime and shadows methods, and the compiler rarely knows a receiver's class. Typed receivers come from [ADR 0011](0011-add-optional-types.md): its phase 1 infers receiver types such as `var car = Car();`, and its phase 2 adds closed classes. Delegation therefore lands in two phases:
 
 1. **This ADR alone.** Syntax, forwarding, method lists, the lookup rules, the self-delegation, missing-`init` and method list compile errors, every runtime check, and the `-lint` warnings.
 2. **With types and closed classes.** Missing and ambiguous calls on a known, closed receiver class become compile errors.
@@ -563,7 +563,7 @@ With several delegates, the "no method" error lists every delegate, as in `Car d
 
 Classes can reuse behavior from several parts without forwarding boilerplate or a class hierarchy. Any object whose class has the required methods can fill a delegate, so parts and test doubles can be swapped, and a forwarded call runs the same code as calling the selected part directly. Every class with delegates needs an initializer that sets them, and delegate fields cannot be nil or deleted. Delegate fields must be read explicitly, as `car.engine.hp`. A class that lists its methods forwards only those, so methods added to a part later do not change it.
 
-Calls the class answers itself use the existing field-first lookup. A forwarded call adds a cached route lookup per hop, and each delegate assignment walks the new part's delegates to rule out a loop. `delegate` becomes reserved and `super` becomes an ordinary name. Missing and ambiguous calls remain runtime errors until verification provides sound receiver information. No variable annotations, fixed inferred types or closed classes are added here.
+Calls the class answers itself use the existing field-first lookup. A forwarded call adds a cached route lookup per hop, and each delegate assignment walks the new part's delegates to rule out a loop. `delegate` becomes reserved and `super` becomes an ordinary name. Missing and ambiguous calls remain runtime errors until ADR 0011's closed classes provide sound receiver information. No variable annotations, fixed inferred types or closed classes are added here.
 
 ## Limitations
 
@@ -628,11 +628,11 @@ The source-level contract is exercised through `TestDelegationCLI`, with REPL re
 
 Phase 1 changes the scanner, class compiler, bytecode, method dispatch, property assignment and deletion, and string-collector roots. `delegation.go` owns declared-method resolution, structural method checks, cycle checks and forwarding diagnostics. No separate type checker or variable annotations are introduced.
 
-Phase 2's receiver-aware compile-time checks wait for ADR 0011 and a later ADR that adds closed classes. Forwarding does not depend on accepting that proposal.
+Phase 2's receiver-aware compile-time checks wait for phase 2 of ADR 0011, which adds closed classes. ADR 0011's phase 1 already makes storing a value of a known non-instance type in a delegate field a compile error. Forwarding does not depend on accepting that proposal.
 
 ## Open questions
 
-1. **Where types are required.** For phase 2, should types be required everywhere, as in Go, or only at delegation boundaries? [ADR 0011](0011-add-optional-types.md) proposes optional types for the whole language, with delegate fields as the only place a type is required, and both should share one answer.
+1. **Where types are required.** For phase 2, should types be required everywhere, as in Go, or only at delegation boundaries? [ADR 0011](0011-add-optional-types.md) proposes optional types for the whole language, with delegate fields as the only place a type is required, and both should share one answer. ADR 0011 settled it: types are optional and inferred, and delegate fields still require one.
 
    Phase 1 requires a class name only on delegate declarations. It supplies the promised method names; it does not fix a variable's type. `var car = Car(Engine());` stays valid, and no variable, parameter or return annotation syntax is added here. Any broader typing policy belongs to ADR 0011.
 

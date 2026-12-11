@@ -43,6 +43,17 @@ type parser struct {
 	pendingConstants map[string]Value
 	// Global names this input defines with var, fun or class.
 	definedGlobals map[string]bool
+	// exprType is the type of the expression compiled last (ADR 0011).
+	exprType staticType
+	// Global types declared by this input, committed to the global bindings
+	// only if the whole input compiles. mixedGlobals are declared twice with
+	// different types, so while running they stay flexible.
+	pendingGlobalTypes map[string]staticType
+	mixedGlobals       map[string]bool
+	// className is the class whose body is being compiled, for this's type.
+	className string
+	// Delegate fields of classes declared in this input, by class name.
+	classDelegates map[string][]delegateSpec
 }
 
 // Function-local state must not leak across nested declarations. Scanner and
@@ -77,6 +88,7 @@ type local struct {
 	name        string
 	depth       int
 	initialized bool
+	typ         staticType // Fixed type, or unknown for a flexible variable.
 }
 
 type parseRule struct {
@@ -125,7 +137,8 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	vm.compiling = chunk
 	defer func() { vm.compiling = nil }()
 	p := parser{functionCompiler: &functionCompiler{chunk: chunk}, scanner: NewScanner(source), vm: vm, lint: lint,
-		knownClasses: make(map[string]*ObjClass), pendingConstants: make(map[string]Value), definedGlobals: make(map[string]bool)}
+		knownClasses: make(map[string]*ObjClass), pendingConstants: make(map[string]Value), definedGlobals: make(map[string]bool),
+		pendingGlobalTypes: make(map[string]staticType), mixedGlobals: make(map[string]bool), classDelegates: make(map[string][]delegateSpec)}
 	p.advance()
 	if p.current.Type == TokenEOF {
 		p.advance()
@@ -166,6 +179,14 @@ func (p *parser) finish(opcode byte) bool {
 	}
 	for name, value := range p.pendingConstants {
 		p.vm.constants[name] = value
+	}
+	for name, typ := range p.pendingGlobalTypes {
+		if p.mixedGlobals[name] {
+			typ = staticType{}
+		}
+		if id, ok := p.vm.globals.ids[name]; ok {
+			p.vm.globals.bindings[id].static = typ
+		}
 	}
 	p.chunk.Write(opcode, p.previous.Line)
 	return true
@@ -208,19 +229,22 @@ func (p *parser) funDeclaration() {
 		}
 		p.locals[len(p.locals)-1].initialized = true
 	}
-	p.functionBody(name, false)
+	typ := staticType{kind: typeFun, signature: p.functionBody(name, false)}
 	if !p.panicMode {
 		p.defineVariable(name)
+		p.setVariableType(name, typ)
 	}
 }
 
-func (p *parser) functionBody(name Token, method bool) {
+// functionBody compiles a function and returns its signature.
+func (p *parser) functionBody(name Token, method bool) *signature {
 	function := &ObjFunction{chunk: Chunk{globals: &p.vm.globals}, initializer: method && name.Lexeme == "init"}
+	sig := &signature{name: name.Lexeme}
 	// Publish the function in its enclosing chunk before allocating its name
 	// or body strings, so stress GC sees the entire compiler chain.
 	if err := p.chunk.WriteConstant(Value{kind: functionKind, function: function}, name.Line); err != nil {
 		p.errorAt(name, err.Error())
-		return
+		return sig
 	}
 	function.name = p.vm.intern(name.Lexeme, true).object
 	enclosing := p.functionCompiler
@@ -231,6 +255,7 @@ func (p *parser) functionBody(name Token, method bool) {
 	}
 	if method {
 		p.locals[0].name = "this" // Methods receive their instance in slot zero.
+		p.locals[0].typ = staticType{kind: typeInstance, name: p.className}
 	}
 	defer func() { p.functionCompiler = enclosing }()
 	p.consume(TokenLeftParen, "Expect '(' after function name.")
@@ -244,6 +269,12 @@ func (p *parser) functionBody(name Token, method bool) {
 			if p.panicMode || !p.declareLocal(p.previous) {
 				break
 			}
+			param := typedName{name: p.previous.Lexeme}
+			if p.match(TokenColon) {
+				param.typ = p.typeAnnotation()
+				p.locals[len(p.locals)-1].typ = param.typ
+			}
+			sig.params = append(sig.params, param)
 			function.arity++
 			p.defineVariable(p.previous)
 			if !p.match(TokenComma) {
@@ -252,11 +283,94 @@ func (p *parser) functionBody(name Token, method bool) {
 		}
 	}
 	p.consume(TokenRightParen, "Expect ')' after parameters.")
+	if !p.panicMode && p.match(TokenColon) {
+		colon := p.previous
+		sig.result = p.typeAnnotation()
+		if function.initializer {
+			p.ruleError(colon, "An initializer cannot declare a return type.")
+			sig.result = staticType{}
+		}
+	}
+	for _, param := range sig.params {
+		if param.typ.known() {
+			function.params = sig.params // Checked on every call.
+			break
+		}
+	}
+	function.result = sig.result
 	p.consume(TokenLeftBrace, "Expect '{' before function body.")
 	if !p.panicMode {
 		p.blockContents()
 	}
 	p.emitReturn(p.previous.Line)
+	return sig
+}
+
+// typeAnnotation reads the type after ':'. Type names are not keywords, so
+// they mean types only here.
+func (p *parser) typeAnnotation() staticType {
+	var typ staticType
+	switch {
+	case p.match(TokenFun):
+		typ.kind = typeFun
+	case p.match(TokenIdentifier):
+		if kind, ok := builtinTypes[p.previous.Lexeme]; ok {
+			typ.kind = kind
+		} else {
+			typ = staticType{kind: typeInstance, name: p.previous.Lexeme}
+		}
+	default:
+		p.errorAt(p.current, "Expect a type after ':'.")
+		return typ
+	}
+	typ.nilable = p.match(TokenQuestion)
+	return typ
+}
+
+// checkStore compares the value just compiled with a typed place. A value
+// of unknown type is checked while running, unless the place checks itself.
+func (p *parser) checkStore(subject Token, want staticType, selfChecking bool) {
+	switch accepts(want, p.exprType) {
+	case verdictNo:
+		p.ruleError(subject, holdMessage(subject.Lexeme, want, p.exprType.String()))
+	case verdictMaybe:
+		if !selfChecking {
+			p.emitTypeCheck(typedName{name: subject.Lexeme, typ: want}, subject.Line)
+		}
+	}
+}
+
+func (p *parser) emitTypeCheck(check typedName, line int) {
+	index := len(p.chunk.typeChecks)
+	if index > maxLongOperand {
+		p.errorAt(p.previous, "Too many type checks.")
+		return
+	}
+	p.chunk.typeChecks = append(p.chunk.typeChecks, check)
+	p.chunk.writeLongInstruction(OpCheckType, index, line)
+}
+
+// setVariableType records the type of a variable just declared in the
+// current scope: the innermost local, or a global.
+func (p *parser) setVariableType(name Token, typ staticType) {
+	if p.scopeDepth > 0 {
+		p.locals[len(p.locals)-1].typ = typ
+		return
+	}
+	if previous, ok := p.pendingGlobalTypes[name.Lexeme]; ok && (previous.kind != typ.kind || previous.name != typ.name) {
+		p.mixedGlobals[name.Lexeme] = true
+	}
+	p.pendingGlobalTypes[name.Lexeme] = typ
+}
+
+func (p *parser) globalType(name string) staticType {
+	if typ, ok := p.pendingGlobalTypes[name]; ok {
+		return typ
+	}
+	if id, ok := p.vm.globals.ids[name]; ok {
+		return p.vm.globals.bindings[id].static
+	}
+	return staticType{}
 }
 
 func (p *parser) emitReturn(line int) {
@@ -276,6 +390,8 @@ func (p *parser) returnStatement() {
 		return
 	}
 	if p.match(TokenSemicolon) {
+		p.exprType = staticType{kind: typeNil}
+		p.checkReturn(keyword)
 		p.emitReturn(keyword.Line)
 		return
 	} else {
@@ -284,6 +400,7 @@ func (p *parser) returnStatement() {
 			return
 		}
 		p.parsePrecedence(precAssignment)
+		p.checkReturn(keyword)
 		p.consume(TokenSemicolon, "Expect ';' after return value.")
 	}
 	if !p.panicMode {
@@ -291,12 +408,28 @@ func (p *parser) returnStatement() {
 	}
 }
 
+// checkReturn compares the value just compiled with the function's return
+// type. The VM checks every return of a typed function, so an unknown value
+// needs no extra instruction.
+func (p *parser) checkReturn(keyword Token) {
+	if accepts(p.function.result, p.exprType) == verdictNo {
+		p.ruleError(keyword, returnMessage(p.function.name.text, p.function.result, p.exprType.String()))
+	}
+}
+
+// varDeclaration fixes the variable's type: the written one, or the type of
+// its first value. An unknown or nil first value leaves it flexible.
 func (p *parser) varDeclaration() {
 	p.consume(TokenIdentifier, "Expect variable name.")
 	if p.panicMode {
 		return
 	}
 	name := p.previous
+	var declared staticType
+	annotated := p.match(TokenColon)
+	if annotated {
+		declared = p.typeAnnotation()
+	}
 	if p.scopeDepth > 0 && !p.declareLocal(name) {
 		return
 	}
@@ -304,10 +437,22 @@ func (p *parser) varDeclaration() {
 		p.parsePrecedence(precAssignment)
 	} else {
 		p.chunk.Write(OpNil, name.Line)
+		p.exprType = staticType{kind: typeNil}
+		if annotated && declared.known() && !declared.nilable {
+			p.ruleError(name, fmt.Sprintf("%s needs a starting value, because %s does not allow nil.", name.Lexeme, declared))
+			p.exprType = declared
+		}
+	}
+	typ := p.exprType.fixed()
+	if annotated {
+		typ = declared
+		// A global checks its own stores, but not its definition.
+		p.checkStore(name, declared, false)
 	}
 	p.consume(TokenSemicolon, "Expect ';' after variable declaration.")
 	if !p.panicMode {
 		p.defineVariable(name)
+		p.setVariableType(name, typ)
 	}
 }
 
@@ -516,6 +661,11 @@ func (p *parser) classDeclaration() {
 		return
 	}
 	p.defineVariable(name)
+	p.setVariableType(name, staticType{kind: typeClass, name: name.Lexeme})
+	enclosingClass := p.className
+	p.className = name.Lexeme
+	defer func() { p.className = enclosingClass }()
+	p.classDelegates[name.Lexeme] = nil
 	p.consume(TokenLeftBrace, "Expect '{' before class body.")
 	// Keep the class on the stack while its methods are installed. Its name
 	// is already defined, so method bodies may refer to a global class itself.
@@ -553,6 +703,7 @@ func (p *parser) classDeclaration() {
 				listed[method] = spec.field
 			}
 			delegates = append(delegates, spec)
+			p.classDelegates[name.Lexeme] = delegates
 			continue
 		}
 		p.consume(TokenIdentifier, "Expect method name.")
@@ -1153,6 +1304,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 		return
 	}
 	p.advance()
+	p.exprType = staticType{}
 	canAssign := minimum == precAssignment
 	if p.previous.Type == TokenIdentifier {
 		p.variable(canAssign)
@@ -1202,6 +1354,7 @@ func (p *parser) namedVariable(name Token, canAssign bool) {
 			return
 		}
 		p.emitValue(value, name.Line)
+		p.exprType = typeOfValue(value)
 		return
 	}
 	if p.folding {
@@ -1220,10 +1373,32 @@ func (p *parser) namedVariable(name Token, canAssign bool) {
 			get, set = OpGetLocalLong, OpSetLocalLong
 		}
 	}
+	var typ staticType
+	if slot >= 0 {
+		typ = p.locals[slot].typ
+	} else {
+		typ = p.globalType(name.Lexeme)
+	}
 	opcode := get
 	if canAssign && p.match(TokenEqual) {
 		p.parsePrecedence(precAssignment)
 		opcode = set
+		if p.panicMode {
+			return
+		}
+		// A global checks its own stores while running.
+		p.checkStore(name, typ, slot < 0)
+		if typ.signature != nil {
+			// Later calls cannot rely on the declared function's signature.
+			typ.signature = nil
+			if slot >= 0 {
+				p.locals[slot].typ = typ
+			} else {
+				p.pendingGlobalTypes[name.Lexeme] = typ
+			}
+		}
+	} else {
+		p.exprType = typ
 	}
 	if p.panicMode {
 		return
@@ -1300,6 +1475,21 @@ func (p *parser) number() {
 	if err := p.chunk.WriteConstant(NumberValue(value), token.Line); err != nil {
 		p.errorAt(token, err.Error())
 	}
+	p.exprType = staticType{kind: typeNum}
+}
+
+func typeOfValue(value Value) staticType {
+	switch value.kind {
+	case numberKind:
+		return staticType{kind: typeNum}
+	case stringKind:
+		return staticType{kind: typeStr}
+	case boolKind:
+		return staticType{kind: typeBool}
+	case nilKind:
+		return staticType{kind: typeNil}
+	}
+	return staticType{}
 }
 
 func (p *parser) stringLiteral() {
@@ -1309,6 +1499,7 @@ func (p *parser) stringLiteral() {
 	if err := p.chunk.WriteConstant(p.vm.intern(text, true), token.Line); err != nil {
 		p.errorAt(token, err.Error())
 	}
+	p.exprType = staticType{kind: typeStr}
 }
 
 func (p *parser) literal() {
@@ -1316,10 +1507,13 @@ func (p *parser) literal() {
 	switch token.Type {
 	case TokenNil:
 		p.chunk.Write(OpNil, token.Line)
+		p.exprType = staticType{kind: typeNil}
 	case TokenTrue:
 		p.chunk.Write(OpTrue, token.Line)
+		p.exprType = staticType{kind: typeBool}
 	case TokenFalse:
 		p.chunk.Write(OpFalse, token.Line)
+		p.exprType = staticType{kind: typeBool}
 	}
 }
 
@@ -1333,23 +1527,48 @@ func (p *parser) call() {
 		p.errorAt(p.previous, "Constant expression cannot call a value.")
 		return
 	}
-	count := p.argumentList()
-	if !p.panicMode {
-		p.chunk.Write(OpCall, p.previous.Line)
-		p.chunk.Write(byte(count), p.previous.Line)
+	callee := p.exprType
+	count, types, starts := p.argumentList()
+	if p.panicMode {
+		return
+	}
+	p.chunk.Write(OpCall, p.previous.Line)
+	p.chunk.Write(byte(count), p.previous.Line)
+	p.exprType = staticType{}
+	switch {
+	case callee.kind == typeClass:
+		p.exprType = staticType{kind: typeInstance, name: callee.name}
+	case callee.kind == typeFun && callee.signature != nil && !callee.nilable:
+		sig := callee.signature
+		if count != len(sig.params) {
+			p.ruleError(p.previous, fmt.Sprintf("Expected %d arguments but got %d.", len(sig.params), count))
+			break
+		}
+		for i, param := range sig.params {
+			if accepts(param.typ, types[i]) == verdictNo {
+				p.ruleError(starts[i], argumentMessage(sig.name, param, types[i].String()))
+			}
+		}
+		p.exprType = sig.result
 	}
 }
 
-func (p *parser) argumentList() int {
+// argumentList returns the number of arguments, with each one's type and
+// first token for messages.
+func (p *parser) argumentList() (int, []staticType, []Token) {
 	clear(p.knownClasses) // A call can rebind any global class name.
 	count := 0
+	var types []staticType
+	var starts []Token
 	if p.current.Type != TokenRightParen {
 		for {
 			if count == 255 {
 				p.errorAt(p.current, "Cannot have more than 255 arguments.")
-				return count
+				return count, types, starts
 			}
+			starts = append(starts, p.current)
 			p.parsePrecedence(precAssignment)
+			types = append(types, p.exprType)
 			count++
 			if !p.match(TokenComma) {
 				break
@@ -1357,7 +1576,7 @@ func (p *parser) argumentList() int {
 		}
 	}
 	p.consume(TokenRightParen, "Expect ')' after arguments.")
-	return count
+	return count, types, starts
 }
 
 func (p *parser) dot(canAssign bool) {
@@ -1370,20 +1589,38 @@ func (p *parser) dot(canAssign bool) {
 		return
 	}
 	name := p.previous
+	receiver := p.exprType
 	short, long := OpGetProperty, OpGetPropertyLong
 	if canAssign && p.match(TokenEqual) {
 		p.parsePrecedence(precAssignment)
 		short, long = OpSetProperty, OpSetPropertyLong
+		if receiver.kind == typeInstance && !receiver.nilable {
+			p.checkDelegateField(receiver.name, name)
+		}
 	} else if p.match(TokenLeftParen) {
-		count := p.argumentList()
+		count, _, _ := p.argumentList()
 		if !p.panicMode {
 			p.emitNameInstruction(OpInvoke, OpInvokeLong, name)
 			p.chunk.Write(byte(count), p.previous.Line)
 		}
+		p.exprType = staticType{}
 		return
+	} else {
+		p.exprType = staticType{}
 	}
 	if !p.panicMode {
 		p.emitNameInstruction(short, long, name)
+	}
+}
+
+// checkDelegateField rejects a value of a known non-instance type stored in
+// a delegate field of a class declared in this input. Instances are checked
+// while running, because another class may answer every method.
+func (p *parser) checkDelegateField(class string, field Token) {
+	for _, d := range p.classDelegates[class] {
+		if d.field == field.Lexeme && p.exprType.known() && p.exprType.kind != typeInstance {
+			p.ruleError(field, fmt.Sprintf("Field '%s' expects %s, got %s.", d.field, d.typeName, p.exprType))
+		}
 	}
 }
 
@@ -1400,12 +1637,15 @@ func (p *parser) subscript(canAssign bool) {
 		p.parsePrecedence(precAssignment)
 		opcode = OpSetIndex
 	} else if p.match(TokenLeftParen) {
-		count := p.argumentList()
+		count, _, _ := p.argumentList()
 		if !p.panicMode {
 			p.chunk.Write(OpInvokeIndex, end.Line)
 			p.chunk.Write(byte(count), p.previous.Line)
 		}
+		p.exprType = staticType{}
 		return
+	} else {
+		p.exprType = staticType{}
 	}
 	if !p.panicMode {
 		p.chunk.Write(opcode, end.Line)
@@ -1420,20 +1660,79 @@ func (p *parser) unary() {
 	}
 	switch operator.Type {
 	case TokenMinus:
+		if certain(p.exprType) && p.exprType.kind != typeNum {
+			p.typeError(operator, "Operand must be a number.")
+		}
 		p.chunk.Write(OpNegate, operator.Line)
+		p.exprType = staticType{kind: typeNum}
 	case TokenBang:
 		p.chunk.Write(OpNot, operator.Line)
+		p.exprType = staticType{kind: typeBool}
 	}
+}
+
+// certain reports a type that cannot also be nil or unknown.
+func certain(t staticType) bool { return t.known() && !t.nilable }
+
+// typeError reports an operator mistake found while compiling. Constant
+// folding reports the same mistakes itself, at the constant's name.
+func (p *parser) typeError(operator Token, message string) {
+	if !p.folding {
+		p.ruleError(operator, message)
+	}
+}
+
+// binaryType checks the operand types of a binary operator and returns the
+// result's type. An operator only succeeds on numbers (or strings for +),
+// so its result type is known even when one operand's type is not.
+func (p *parser) binaryType(operator Token, left, right staticType) staticType {
+	num := func(t staticType) bool { return certain(t) && t.kind == typeNum }
+	str := func(t staticType) bool { return certain(t) && t.kind == typeStr }
+	switch operator.Type {
+	case TokenEqualEqual, TokenBangEqual:
+		return staticType{kind: typeBool}
+	case TokenPlus:
+		wrong := func(t staticType) bool { return certain(t) && t.kind != typeNum && t.kind != typeStr }
+		if wrong(left) || wrong(right) || num(left) && str(right) || str(left) && num(right) {
+			p.typeError(operator, "Operands must be two numbers or two strings.")
+			return staticType{} // Avoid a second error about the result.
+		}
+		switch {
+		case num(left) || num(right):
+			return staticType{kind: typeNum}
+		case str(left) || str(right):
+			return staticType{kind: typeStr}
+		}
+		return staticType{}
+	}
+	if certain(left) && left.kind != typeNum || certain(right) && right.kind != typeNum {
+		p.typeError(operator, "Operands must be numbers.")
+		return staticType{}
+	}
+	if operator.Type == TokenMinus || operator.Type == TokenStar || operator.Type == TokenSlash {
+		return staticType{kind: typeNum}
+	}
+	return staticType{kind: typeBool}
+}
+
+// sameType is the type of an expression that gives one of two values.
+func sameType(a, b staticType) staticType {
+	if a.kind == b.kind && a.name == b.name && a.nilable == b.nilable && a.signature == b.signature {
+		return a
+	}
+	return staticType{}
 }
 
 func (p *parser) binary() {
 	operator := p.previous
+	left := p.exprType
 	// A higher minimum leaves operators of equal precedence for the caller,
 	// so subtraction and division associate to the left.
 	p.parsePrecedence(ruleFor(operator.Type).precedence + 1)
 	if p.panicMode {
 		return
 	}
+	p.exprType = p.binaryType(operator, left, p.exprType)
 	var opcode byte
 	switch operator.Type {
 	case TokenPlus:
@@ -1462,20 +1761,24 @@ func (p *parser) binary() {
 
 func (p *parser) logicalAnd() {
 	operator := p.previous
+	left := p.exprType
 	end := p.emitJump(OpJumpIfFalse, operator.Line)
 	p.chunk.Write(OpPop, operator.Line)
 	p.parsePrecedence(precAnd + 1)
 	p.patchJump(end, operator)
+	p.exprType = sameType(left, p.exprType)
 }
 
 func (p *parser) logicalOr() {
 	operator := p.previous
+	left := p.exprType
 	right := p.emitJump(OpJumpIfFalse, operator.Line)
 	end := p.emitJump(OpJump, operator.Line)
 	p.patchJump(right, operator)
 	p.chunk.Write(OpPop, operator.Line)
 	p.parsePrecedence(precOr + 1)
 	p.patchJump(end, operator)
+	p.exprType = sameType(left, p.exprType)
 }
 
 // conditional compiles c ? a : b like if/else, so only the chosen operand runs.
@@ -1486,6 +1789,7 @@ func (p *parser) conditional() {
 	p.chunk.Write(OpPop, question.Line)
 	// The middle operand sits between '?' and ':', so it may be an assignment.
 	p.parsePrecedence(precAssignment)
+	middle := p.exprType
 	p.consume(TokenColon, "Expect ':' after the middle operand.")
 	colon := p.previous
 	endJump := p.emitJump(OpJump, colon.Line)
@@ -1494,4 +1798,5 @@ func (p *parser) conditional() {
 	// Allow another conditional in the final operand for right associativity.
 	p.parsePrecedence(precConditional)
 	p.patchJump(endJump, colon)
+	p.exprType = sameType(middle, p.exprType)
 }

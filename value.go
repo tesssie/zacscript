@@ -52,6 +52,8 @@ type ObjFunction struct {
 	chunk       Chunk
 	name        *ObjString
 	initializer bool
+	params      []typedName // Checked on entry; untyped parameters are unknown.
+	result      staticType  // Checked on return.
 }
 
 // Go reclaims classes and methods; Zacscript traces their reachable strings.

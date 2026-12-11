@@ -64,6 +64,9 @@ type globalBinding struct {
 	name    string
 	value   Value
 	defined bool
+	// The compiler's type for the name. A fixed type is also checked on
+	// every store, so code compiled earlier cannot change it.
+	static staticType
 }
 
 type globalTable struct {
@@ -91,21 +94,27 @@ func (g *globalTable) intern(name string) (int, bool) {
 	case "hasField":
 		binding.value = Value{kind: nativeKind, native: hasFieldNative}
 		binding.defined = true
+		binding.static = nativeType(name, 2, staticType{kind: typeBool})
 	case "delete":
 		binding.value = Value{kind: nativeKind, native: deleteNative}
 		binding.defined = true
+		binding.static = nativeType(name, 2, staticType{})
 	case "clock":
 		binding.value = Value{kind: nativeKind, native: clockNative}
 		binding.defined = true
+		binding.static = nativeType(name, 0, staticType{kind: typeNum})
 	case "HashMap":
 		binding.value = Value{kind: nativeKind, native: hashMapNative}
 		binding.defined = true
+		binding.static = nativeType(name, 0, staticType{kind: typeMap})
 	case "has":
 		binding.value = Value{kind: nativeKind, native: hasNative}
 		binding.defined = true
+		binding.static = nativeType(name, 2, staticType{kind: typeBool})
 	case "len":
 		binding.value = Value{kind: nativeKind, native: lenNative}
 		binding.defined = true
+		binding.static = nativeType(name, 1, staticType{kind: typeNum})
 	}
 	g.bindings = append(g.bindings, binding)
 	return id, true
@@ -457,7 +466,12 @@ func (vm *VM) run() InterpretResult {
 					binding.value = vm.pop()
 					binding.defined = true
 				} else {
-					binding.value = vm.Stack[vm.StackTop-1]
+					value := vm.Stack[vm.StackTop-1]
+					if !vm.matches(binding.static, value) {
+						errorMessage = holdMessage(binding.name, binding.static, valueTypeName(value))
+						break
+					}
+					binding.value = value
 				}
 			}
 		case OpGetLocal, OpSetLocal, OpGetLocalLong, OpSetLocalLong:
@@ -518,6 +532,16 @@ func (vm *VM) run() InterpretResult {
 				}
 			}
 			vm.IP += distance
+		case OpCheckType:
+			index, ok := vm.Chunk.readOperand(vm.IP, 3)
+			if !ok || index >= len(vm.Chunk.typeChecks) || available < 1 {
+				return InterpretRuntimeError
+			}
+			vm.IP += 3
+			check := vm.Chunk.typeChecks[index]
+			if value := vm.Stack[vm.StackTop-1]; !vm.matches(check.typ, value) {
+				errorMessage = holdMessage(check.name, check.typ, valueTypeName(value))
+			}
 		case OpAssert:
 			index, ok := vm.Chunk.readOperand(vm.IP, 3)
 			if !ok || index >= len(vm.Chunk.Constants.Values) || available < 1 {
@@ -579,6 +603,10 @@ func (vm *VM) run() InterpretResult {
 					if errorMessage != "" {
 						break
 					}
+				}
+				if result := vm.Stack[vm.StackTop-1]; !vm.matches(frame.function.result, result) {
+					errorMessage = returnMessage(frame.function.name.text, frame.function.result, valueTypeName(result))
+					break
 				}
 				value := vm.pop()
 				vm.handlers = vm.handlers[:frame.handlerBase]
@@ -671,6 +699,15 @@ func (vm *VM) callFunction(function *ObjFunction, count, slot int) string {
 	}
 	if count != function.arity {
 		return fmt.Sprintf("Expected %d arguments but got %d.", function.arity, count)
+	}
+	for i, param := range function.params {
+		if argument := vm.Stack[slot+1+i]; !vm.matches(param.typ, argument) {
+			name := function.name.text
+			if function.initializer {
+				name = vm.Stack[slot].instance.class.name.text
+			}
+			return argumentMessage(name, param, valueTypeName(argument))
+		}
 	}
 	if len(vm.frames) == maxCallFrames {
 		return "Stack overflow."
