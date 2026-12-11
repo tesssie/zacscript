@@ -469,7 +469,7 @@ func TestCLI(t *testing.T) {
 		{"local self-initialization", nil, "var a = 1; { var a = a; }\n", 0, "> > \n", "Cannot access a local variable in its own initializer."},
 		{"duplicate local", nil, "{ var a; var a; }\n", 0, "> > \n", "Already a variable with this name in this scope."},
 		{"missing closing brace", nil, "{ var a;\n", 0, "> > \n", "Expect '}' after block."},
-		{"undefined assignment does not create a global", nil, "missing = 1;\nprint missing;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'missing'.\nIt is what it is.\nRuntime error while executing source.\n[line 1] Runtime error: Undefined variable 'missing'.\n"},
+		{"undefined assignment does not create a global", nil, "missing = 1;\nprint missing;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'missing'.\nRuntime error while executing source.\n[line 1] Runtime error: Undefined variable 'missing'.\n"},
 		{"invalid global assignment target", nil, "var a; a + 1 = 2;\n", 0, "> > \n", "Error at '=': Invalid assignment target."},
 		{"global operand after 255 constants", nil, strings.Repeat("0; ", 256) + "var a = 7; print a;\n", 0, "> 7\n> \n", ""},
 		{"missing closing parenthesis", nil, "(1 + 2\n", 0, "> > \n", "[line 2] Error at end: Expect ')' after expression.\n"},
@@ -542,7 +542,7 @@ func TestCLI(t *testing.T) {
 			if got, want := strings.Contains(stderr.String(), "Warning:"), strings.Contains(test.stderrPart, "Warning:"); got != want {
 				t.Errorf("lint warning present = %t, want %t", got, want)
 			}
-			if got, want := strings.Contains(stderr.String(), "It is what it is."), strings.Contains(test.stderrPart, "Runtime error:"); got != want {
+			if got, want := strings.Contains(stderr.String(), "Runtime error while executing source."), strings.Contains(test.stderrPart, "Runtime error:"); got != want {
 				t.Errorf("runtime-failure phrase present = %t, want %t", got, want)
 			}
 		})

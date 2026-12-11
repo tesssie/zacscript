@@ -73,6 +73,5 @@ func runFile(vm *VM, path string, lintEnabled bool) {
 }
 
 func reportRuntimeError() {
-	fmt.Fprintln(os.Stderr, "It is what it is.")
 	fmt.Fprintln(os.Stderr, "Runtime error while executing source.")
 }

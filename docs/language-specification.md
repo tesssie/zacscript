@@ -799,11 +799,10 @@ Maps do not print their contents recursively, so printing a cycle does not recur
 An unhandled runtime error writes its source line and message to stderr. Errors in nested calls also show named call frames, from the failing call back to the script. The CLI then adds:
 
 ```text
-It is what it is.
 Runtime error while executing source.
 ```
 
-That wrapper appears once per unhandled failed submission, not for handled errors, compile errors or file-I/O errors. The error details come **before** the wrapper today. Older drafts proposed a different order; that proposed order is not implemented.
+That line appears once per unhandled failed submission, not for handled errors, compile errors or file-I/O errors. The error details come **before** that line today. Older drafts proposed a different order; that proposed order is not implemented.
 
 These formatting and ordering details are observations of the current implementation, not claims that each was separately chosen as permanent language policy.
 
