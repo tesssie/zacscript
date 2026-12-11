@@ -56,6 +56,7 @@ const OpInvokeIndex byte = 47
 const OpDelegate byte = 48
 const OpDelegateLong byte = 49
 const OpEndClass byte = 50
+const OpAssert byte = 51
 
 const maxLongOperand = 0xFFFFFF
 

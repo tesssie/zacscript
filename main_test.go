@@ -270,6 +270,10 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(foldedConstant, []byte("const HOUR = 60 * 60;\nprint HOUR;\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	failedAssert := filepath.Join(dir, "failed-assert.zac")
+	if err := os.WriteFile(failedAssert, []byte("var balance = 5;\nassert balance >=\n  10;\nprint 99;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	invalidReturn := filepath.Join(dir, "invalid-return.zac")
 	if err := os.WriteFile(invalidReturn, []byte("return 42;"), 0600); err != nil {
 		t.Fatal(err)
@@ -324,7 +328,7 @@ func TestCLI(t *testing.T) {
 				"PASS HashMaps\n" +
 				"PASS errors, rescue and retry\n" +
 				"PASS allocation pressure and retained graphs\n" +
-				"65\nALL CHECKS PASSED\n", ""},
+				"66\nALL CHECKS PASSED\n", ""},
 		{"operator precedence and associativity", nil, "-2 * 3 + 24 / 4 / 2 - 1\n", 0, "> -4\n> \n", ""},
 		{"long constant instruction", nil, strings.Repeat("1 + ", 256) + "1\n", 0, "> 257\n> \n", ""},
 		{"trace executes source", []string{"-trace"}, "2\n", 0, "> " + traceOutput + "> \n", ""},
@@ -513,6 +517,16 @@ func TestCLI(t *testing.T) {
 			"[line 1] Error at 'D': Already a variable with this name in this scope.\n"},
 		{"constant used before its declaration", []string{lateConstant}, "", 65, "", "[line 2] Error at 'LIMIT': Constant 'LIMIT' must be declared before any code that uses its name.\n"},
 		{"trace shows the folded constant", []string{"-trace", foldedConstant}, "", 0, "stack:\n0000    2 OP_CONSTANT         2 '3600'\nstack: [ 3600 ]\n0002    | OP_PRINT\n3600\nstack:\n0003    | OP_HALT\n", ""},
+		{"passing assertions do nothing", nil, "assert 1 < 2; assert 0; assert \"\"; print \"ok\";\n", 0, "> ok\n> \n", ""},
+		{"failed assertion uses its message and call frames", nil, "fun withdraw(amount) { assert amount > 0, \"amount must be positive\"; } withdraw(0);\n", 0, "> > \n", "[line 1] Runtime error: Assertion failed: amount must be positive.\n[line 1] in withdraw()\n[line 1] in script\nRuntime error while executing source.\n"},
+		{"failed assertion without a message repeats its condition", nil, "assert nil;\nassert false, \"Stop!\";\n", 0, "> > > \n", "[line 1] Runtime error: Assertion failed: nil.\nRuntime error while executing source.\n[line 1] Runtime error: Assertion failed: Stop!\nRuntime error while executing source.\n"},
+		{"failed assertion ends a script at its line", []string{failedAssert}, "", 70, "", "[line 2] Runtime error: Assertion failed: balance >= 10.\nRuntime error while executing source.\n"},
+		{"rescue handles a failed assertion", nil, "begin { assert false, \"nope\"; } rescue { print \"rescued\"; } print \"after\";\n", 0, "> rescued\nafter\n> \n", ""},
+		{"assertion syntax errors", nil, "assert;\nassert true, 42;\nvar ok = assert true;\nassert true\n", 0, "> > > > > \n", "" +
+			"[line 1] Error at ';': Expect expression.\n" +
+			"[line 1] Error at '42': Expect a string message after ','.\n" +
+			"[line 1] Error at 'assert': Expect expression.\n" +
+			"[line 2] Error at end: Expect ';' after assertion.\n"},
 		{"trailing input", nil, "1 2\n", 0, "> > \n", "[line 1] Error at '2': Expect end of expression.\n"},
 		{"missing file", []string{filepath.Join(dir, "missing.zac")}, "", 74, "", "Could not read file"},
 		{"directory is not a script", []string{dir}, "", 74, "", "Could not read file"},

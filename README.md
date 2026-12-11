@@ -1,6 +1,6 @@
 # Zacscript
 
-The current interpreter supports user-defined functions, calls, recursion, return statements, class methods, `this`, initializers, bound-method values, method forwarding with `delegate`, conditional expressions with `?:`, constants with `const`, and HashMaps. See [Calls and functions](docs/functions.md) for examples, limits, GC integration, the [HashMap API](docs/functions.md#hashmaps), and the remaining closure/inheritance boundaries. Run a script with `go run . path/to/script.zac`, or use `go run .` for the line-oriented REPL.
+The current interpreter supports user-defined functions, calls, recursion, return statements, class methods, `this`, initializers, bound-method values, method forwarding with `delegate`, conditional expressions with `?:`, constants with `const`, assertions with `assert`, and HashMaps. See [Calls and functions](docs/functions.md) for examples, limits, GC integration, the [HashMap API](docs/functions.md#hashmaps), and the remaining closure/inheritance boundaries. Run a script with `go run . path/to/script.zac`, or use `go run .` for the line-oriented REPL.
 
 The [language guide](docs/language-specification.md) explains the current rules through small Zacscript examples and expected output. It also covers deliberate differences from Lox and unsupported features. Precise limits and test references appear at the end; rule identifiers support future test mapping, not a claim of complete coverage.
 

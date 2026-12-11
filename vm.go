@@ -516,6 +516,19 @@ func (vm *VM) run() InterpretResult {
 				}
 			}
 			vm.IP += distance
+		case OpAssert:
+			index, ok := vm.Chunk.readOperand(vm.IP, 3)
+			if !ok || index >= len(vm.Chunk.Constants.Values) || available < 1 {
+				return InterpretRuntimeError
+			}
+			vm.IP += 3
+			message := vm.Chunk.Constants.Values[index]
+			if message.kind != stringKind {
+				return InterpretRuntimeError
+			}
+			if vm.pop().isFalsey() {
+				errorMessage = message.object.text
+			}
 		case OpNil, OpTrue, OpFalse:
 			if instruction == OpNil {
 				vm.push(Value{})

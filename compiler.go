@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 )
 
 type precedence int
@@ -132,7 +133,7 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	}
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenConst, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenConst, TokenAssert, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
@@ -682,7 +683,7 @@ func (p *parser) synchronize() {
 			return
 		}
 		switch p.current.Type {
-		case TokenClass, TokenFun, TokenVar, TokenConst, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenBegin, TokenRetry, TokenPrint, TokenReturn, TokenLeftBrace:
+		case TokenClass, TokenFun, TokenVar, TokenConst, TokenAssert, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenBegin, TokenRetry, TokenPrint, TokenReturn, TokenLeftBrace:
 			return
 		}
 		p.advance()
@@ -715,6 +716,10 @@ func (p *parser) statement() {
 		p.advance()
 		p.retryStatement()
 		return
+	case TokenAssert:
+		p.advance()
+		p.assertStatement()
+		return
 	}
 	if p.match(TokenIf) {
 		p.ifStatement()
@@ -737,6 +742,41 @@ func (p *parser) statement() {
 	p.parsePrecedence(precAssignment)
 	p.consume(TokenSemicolon, "Expect ';' after expression.")
 	p.chunk.Write(OpPop, p.previous.Line)
+}
+
+// assertStatement checks its condition every time it runs. The failure
+// message is built while compiling: the given string, or the condition's
+// own source text.
+func (p *parser) assertStatement() {
+	keyword := p.previous
+	start := p.scanner.Start // The scanner has just read the condition's first token.
+	p.parsePrecedence(precAssignment)
+	// A condition written over several lines is shown on one.
+	lines := strings.Split(p.scanner.Source[start:p.scanner.Start], "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	message := strings.TrimSpace(strings.Join(lines, " "))
+	if p.match(TokenComma) {
+		p.consume(TokenString, "Expect a string message after ','.")
+		if p.panicMode {
+			return
+		}
+		message = p.previous.Lexeme[1 : len(p.previous.Lexeme)-1]
+	}
+	p.consume(TokenSemicolon, "Expect ';' after assertion.")
+	if p.panicMode {
+		return
+	}
+	if !strings.HasSuffix(message, ".") && !strings.HasSuffix(message, "!") && !strings.HasSuffix(message, "?") {
+		message += "."
+	}
+	index, err := p.chunk.addBytecodeConstant(p.vm.intern("Assertion failed: "+message, false))
+	if err != nil {
+		p.errorAt(keyword, err.Error())
+		return
+	}
+	p.chunk.writeLongInstruction(OpAssert, index, keyword.Line)
 }
 
 func (p *parser) whileStatement() {
@@ -1087,7 +1127,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	}
 	// Leave statement boundaries for synchronization.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenConst, TokenFun, TokenReturn, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenConst, TokenAssert, TokenFun, TokenReturn, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
 		p.errorAt(p.current, "Expect expression.")
 		return
 	}

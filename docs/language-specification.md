@@ -98,10 +98,10 @@ Space, tab, carriage return, newline and comments separate tokens. Error line nu
 These words belong to the language and cannot be ordinary variable names:
 
 ```text
-and     begin   case    class   const   default delegate
-else    false   for     fun     if      next    nil
-or      print   rescue  retry   return  switch  this
-true    var     while
+and     assert  begin   case    class   const   default
+delegate else   false   for     fun     if      next
+nil     or      print   rescue  retry   return  switch
+this    true    var     while
 ```
 
 `super` is an ordinary identifier. `HashMap`, `len` and the other built-in names are ordinary names, not keywords. `continue`, `break`, `catch` and `throw` have no special statement meaning.
@@ -684,6 +684,30 @@ Inside a loop, retry repeats the protected work in the current iteration. `next;
 
 Rule references: **ERR-01, ERR-02, ERR-03, ERR-04**.
 
+### Check assumptions with `assert`
+
+```javascript
+fun withdraw(account, amount) {
+  assert amount > 0, "amount must be positive";
+  assert amount <= account.balance;
+  account.balance = account.balance - amount;
+}
+```
+
+`assert` checks its condition every time it runs. If the condition is true, nothing happens. If it is falsey (`false` or `nil`), the program stops at that line with a runtime error:
+
+```text
+[line 2] Runtime error: Assertion failed: amount must be positive.
+```
+
+Without a message, the error repeats the condition as written: `Assertion failed: amount <= account.balance.` The message must be a string literal. A failed assertion is an ordinary runtime error, so it shows call frames, ends a script with exit code 70, and `rescue` can handle it.
+
+**Zacscript never removes an assertion.** Python's `-O` and C's `NDEBUG` delete assertions from optimized programs; no Zacscript flag or setting does. Use `assert` for things that must be true in correct code, not to check what a user typed: a check that is expected to fail sometimes belongs in an ordinary `if`.
+
+`assert` is a statement, so it cannot appear inside an expression such as `var ok = assert x;`.
+
+Rule references: **ASSERT-01, ASSERT-02**. Design details: [ADR 0010](adr/0010-add-assertions.md).
+
 ## Built-in functions
 
 | Function | What it does |
@@ -711,6 +735,7 @@ The main deliberate additions are:
 - **Computed field names:** `person["na" + "me"]`.
 - **Field membership and deletion:** `hasField` and `delete`.
 - **HashMaps:** first-class maps, membership, length and deletion.
+- **Assertions:** `assert` checks a condition every time and can never be switched off.
 - **Constants:** Go-style `const` names whose values the compiler works out before the program runs.
 - **Expression convenience:** a sole expression without `;` prints its answer, including in a file.
 - **More comment forms:** Go-style `/* ... */` block comments and a first-line `#!` shebang.
@@ -858,9 +883,9 @@ Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-a
 
 ## For maintainers: scope and test evidence
 
-This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), assertions from [ADR 0010](adr/0010-add-assertions.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
 
-The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, and CONST-01 to CONST-05 cover constants, for 65 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, CONST-01 to CONST-05 cover constants, and ASSERT-01 and ASSERT-02 cover assertions, for 67 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
 
 Existing test entry points:
 
@@ -872,11 +897,12 @@ Existing test entry points:
 | Forwarding, replacement, ambiguity and contracts | `TestDelegationCLI`, `TestVMDelegationAcrossInputs`, `TestVMDelegateOperandWidths`, `TestVMGCDelegates` |
 | HashMaps and underlying tables | `TestVMHashMapMatchesGoMap`, `TestTableMatchesGoMap`, `TestTablePrimitiveKeys` |
 | Constants | Constant cases in `TestCLI`, `TestGlobalLint`, `TestVMGCConstants` |
+| Assertions | Assertion cases in `TestCLI`; `testdata/smoke.zac` |
 | Lint and internal bytecode | `TestGlobalLint`, VM tests and examples |
 | Limits and constants | Argument/local/jump/frame cases in `TestCLI`; `TestChunkWriteConstant` |
 | Memory preservation and reclamation | `gc_test.go`, `concurrent_gc_test.go`, `TestVMCollectsDiscardedStrings` |
 
-The smoke script checks 65 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
+The smoke script checks 66 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
 
 GitHub Actions runs vet, the full Go test suite and race checks on pushes and pull requests. Still needed: a reviewed test mapping for every rule, stronger diagnostic checks, bounded fuzz targets and the complete upstream-corpus inventory. Code coverage and this guide do not prove complete language conformance.
 

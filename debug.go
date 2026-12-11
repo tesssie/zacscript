@@ -25,6 +25,8 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return constantInstruction("OP_CONSTANT", chunk, offset, 1)
 	case OpConstantLong:
 		return constantInstruction("OP_CONSTANT_LONG", chunk, offset, 3)
+	case OpAssert:
+		return constantInstruction("OP_ASSERT", chunk, offset, 3)
 	case OpClass:
 		return constantInstruction("OP_CLASS", chunk, offset, 1)
 	case OpClassLong:

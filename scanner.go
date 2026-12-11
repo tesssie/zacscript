@@ -62,6 +62,7 @@ const TokenRetry TokenType = 53
 const TokenLeftBracket TokenType = 54
 const TokenRightBracket TokenType = 55
 const TokenConst TokenType = 56
+const TokenAssert TokenType = 57
 
 type Token struct {
 	Type   TokenType
@@ -352,6 +353,9 @@ func (s *Scanner) checkKeyword(start, length int, rest string, kind TokenType) T
 func (s *Scanner) identifierType() TokenType {
 	switch s.Source[s.Start] {
 	case 'a':
+		if s.Current-s.Start > 1 && s.Source[s.Start+1] == 's' {
+			return s.checkKeyword(2, 4, "sert", TokenAssert)
+		}
 		return s.checkKeyword(1, 2, "nd", TokenAnd)
 	case 'b':
 		return s.checkKeyword(1, 4, "egin", TokenBegin)
