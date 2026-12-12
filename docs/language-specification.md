@@ -13,11 +13,11 @@ Start with the examples. Read the precise details and testing notes at the end w
 | [Variables and values](#variables-and-values) | Declaration, booleans, nil, numbers, strings, reassignment and scope |
 | [Operators and comparisons](#operators-and-comparisons) | Arithmetic, equality, truthiness, `and` and `or` |
 | [Conditions](#conditions) | Choosing work with `if`, `else` and `switch` |
-| [Loops](#loops) | Repeating work with `while`, `for` and `next` |
+| [Loops](#loops) | Repeating work with `while`, `for`, `for (var x in list)` and `next` |
 | [Functions](#functions) | Parameters, calls, return values and current limitations |
 | [Types](#types) | Parameter and return types, inference, and when types are checked |
 | [Classes and objects](#classes-and-objects) | Classes, instances, initializers, methods and fields |
-| [Collections](#collections) | HashMaps, keys, membership and deletion |
+| [Collections](#collections) | Lists, HashMaps, keys, membership and deletion |
 | [Error handling](#error-handling) | Compile/runtime errors, `begin`, `rescue`, `retry` and `assert` |
 | [Tests](#tests) | Tests in `///` comments and running them with `-test` |
 | [Built-in functions](#built-in-functions) | The functions Zacscript provides |
@@ -103,9 +103,9 @@ These words belong to the language and cannot be ordinary variable names:
 
 ```text
 and     assert  begin   case    class   const   default
-delegate else   false   for     fun     if      next
-nil     or      print   rescue  retry   return  switch
-this    true    var     while
+delegate else   false   for     fun     if      in
+next    nil     or      print   rescue  retry   return
+switch  this    true    var     while
 ```
 
 `super` is an ordinary identifier. `HashMap`, `len` and the other built-in names are ordinary names, not keywords. `continue`, `break`, `catch` and `throw` have no special statement meaning.
@@ -415,6 +415,20 @@ The three parts of `for` are the initializer, condition and increment. The initi
 
 All three parts are optional. If the condition is absent, it is treated as true. There is no `break` statement.
 
+### Loop over the items of a list with `for (var x in list)`
+
+```javascript
+var total = 0;
+for (var price in [2, 3, 5]) {
+  total = total + price;
+}
+print total; // prints: 10
+```
+
+The body runs once per item, in order, with `price` a new local holding the current item. `next;` moves to the next item. The loop reads the list's current length before each item, so items pushed during the loop are visited too. Looping over anything other than a list is an error: a compile error when the compiler knows the value is not a list, and otherwise `Can only loop over a list.` while running. A typed list gives the loop variable its item type.
+
+Rule reference: **LIST-04**.
+
 ### Skip the rest of an iteration with `next`
 
 `next;` means “skip the rest of this iteration.” In a `for` loop, it still runs the increment. In a `while` loop, it returns to the condition. It targets the nearest loop, even from a switch inside that loop. It cannot jump into a caller's loop or be used outside a loop.
@@ -488,6 +502,7 @@ Write `name: type` after a parameter or variable name, and `: type` after a func
 | `num`, `str`, `bool` | A number, a string, a boolean |
 | `map` | A HashMap |
 | `fun` | Anything callable: a function, a saved method, a built-in or a class |
+| `list`, `[num]` | Any list, or a list of `num` items (see [lists](#store-values-in-order-with-a-list)) |
 | A class name, such as `Engine` | An instance of that class, or of any class that answers every method of it |
 
 A trailing `?` also allows `nil`, as in `str?`. Without it, `nil` is rejected. Type names are not keywords: they mean types only after `:`, so a variable named `str` still works.
@@ -668,6 +683,50 @@ Rule reference: **OBJ-10**.
 
 ## Collections
 
+### Store values in order with a list
+
+```javascript
+var cart = ["tea", "milk"];
+push(cart, "bread");
+print len(cart);       // prints: 3
+print cart[0];         // prints: tea
+cart[1] = "oat milk";
+print cart;            // prints: ["tea", "oat milk", "bread"]
+print pop(cart);       // prints: bread
+insert(cart, 0, "coffee");
+print remove(cart, 1); // prints: tea
+```
+
+Write a list with square brackets; `[]` is an empty list, and a trailing comma is allowed. A list can hold any values, including other lists. Assignment shares the list rather than copying it. `==` compares contents: two lists are equal when they have the same length and equal items in order, so `[1, [2]] == [1, [2]]` is true. `print` shows strings inside a list in quotes, and a list that contains itself prints `[...]` where it repeats. A literal can have at most 255 items; build longer lists with `push`. Lists cannot be HashMap keys or constants.
+
+Rule reference: **LIST-01**.
+
+### List indexes start at 0 and must be in range
+
+`xs[i]` reads an item and `xs[i] = value` replaces one. An index must be a whole number from `0` to `len(xs) - 1`. Anything else is an error, including a negative index: `xs[-1]` fails with `List index -1 is out of range for a list of length 3.` instead of reading the last item. Use `xs[len(xs) - 1]` for the last item. Writing at `len(xs)` does not add an item; use `push`. `xs[i](args)` calls a callable item.
+
+Rule reference: **LIST-02**.
+
+### Add and remove items with `push`, `pop`, `insert` and `remove`
+
+`push(xs, value)` adds to the end and `insert(xs, i, value)` puts a value at index `i`, moving later items up; `i` may be `len(xs)`. Both give back `nil`. `pop(xs)` removes and gives back the last item, and fails with `Cannot pop from an empty list.` on an empty list. `remove(xs, i)` removes and gives back the item at index `i`.
+
+Rule reference: **LIST-03**. Design details: [ADR 0013](adr/0013-add-lists.md).
+
+### A list keeps the type of its items
+
+```javascript
+var prices = [1.5, 2.0];  // a list of num
+push(prices, "tea");      // compile error: List holds num, so it cannot hold str.
+var first = prices[0];    // first is num
+var names: [str] = [];    // an empty list needs its item type written
+var mixed = [1, "a"];     // mixed items: a flexible list
+```
+
+A list literal whose items share one type is a list of that type, written `[num]`. A list literal stored in a typed place, such as `var names: [str] = [];` or a `[str]` parameter, takes that place's item type. An empty literal elsewhere, or one with mixed items, is a flexible list, written `list`, which holds anything.
+
+A typed list remembers its item type while the program runs, so code that does not know the type still cannot add a wrong item: pushing `"tea"` into a list of `num` from an untyped function fails with the same message. A `[num]` parameter accepts only lists created as lists of `num`, so a flexible list fails there even if every item happens to be a number. Item types must match exactly: a `[Car]` is not a `[Engine]`.
+
 ### Store values under keys with a HashMap
 
 ```javascript
@@ -841,13 +900,15 @@ Rule reference: **TEST-03**. Design details: [ADR 0012](adr/0012-add-tests-in-co
 | Function | What it does |
 |---|---|
 | `HashMap()` | Creates a fresh empty map |
-| `len(map)` | Counts live map entries |
+| `len(collection)` | Counts a list's items or a map's live entries |
+| `push(list, value)`, `pop(list)` | Add to or remove from the end of a list |
+| `insert(list, index, value)`, `remove(list, index)` | Add or remove a list item at an index |
 | `has(map, key)` | Checks whether a map contains a key |
 | `hasField(instance, name)` | Checks whether an instance has an own field |
 | `delete(receiver, key)` | Removes a map entry or own instance field; returns whether it existed |
 | `clock()` | Returns elapsed seconds from a process-wide monotonic starting point |
 
-`len` and `has` are map-only; they do not work on strings or instances. `hasField` is instance-only. `delete` accepts either a map or an instance; an instance field name must be a string. Argument counts and types are checked.
+`len` works on lists and maps, and `has` is map-only; neither works on strings or instances. `hasField` is instance-only. `delete` accepts either a map or an instance; an instance field name must be a string. Argument counts and types are checked.
 
 Built-ins can be saved, passed around, shadowed or redeclared like ordinary global values. There are no built-in conversion, input, file-access or explicit garbage-collection functions.
 
@@ -866,6 +927,7 @@ The main deliberate additions are:
 - **Assertions:** `assert` checks a condition every time and can never be switched off.
 - **Types:** variables keep the type of their first value, functions can declare parameter and return types, and mismatches between known types are compile errors, the way TypeScript works. Values of unknown type are checked while running.
 - **Tests in comments:** `/// assert ...;` lines are tests that `-test` runs, as Rust runs documentation tests.
+- **Lists:** `[1, 2, 3]` literals, `push`, `pop`, `insert`, `remove`, `for (var x in list)`, and typed lists such as `[num]`.
 - **Constants:** Go-style `const` names whose values the compiler works out before the program runs.
 - **Expression convenience:** a sole expression without `;` prints its answer, including in a file.
 - **More comment forms:** Go-style `/* ... */` block comments and a first-line `#!` shebang.
@@ -882,7 +944,7 @@ Features missing from complete Lox are a separate matter: **closures and inherit
 - Closures and inheritance. `super` has no special meaning.
 - String interpolation such as `${value}`.
 - Union types such as `num | str`, typed maps, typed or declared fields, or a separate integer type.
-- Arrays, map literals, collection iteration or modules/imports.
+- Map literals, looping over a map, list slicing or sorting, or modules/imports.
 - Custom bracket-access behavior for user-defined classes.
 - Static methods, custom equality/hash behavior, general operator overloading or user-defined printing hooks.
 - Error objects, typed catches, explicit throwing or built-in bounded retries.
@@ -1015,9 +1077,9 @@ Rule references: **MEM-01, MEM-02**. Design details: [synchronous GC](adr/0004-a
 
 ## For maintainers: scope and test evidence
 
-This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), assertions from [ADR 0010](adr/0010-add-assertions.md), tests in comments from [ADR 0012](adr/0012-add-tests-in-comments.md), phase 1 types from [ADR 0011](adr/0011-add-optional-types.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
+This guide describes the implementation at [commit bc11111](https://github.com/tesssie/zacscript/commit/bc11111961cc35ffc434a124c54cb69a33171b5e), with the accompanying smoke test, plus constants from [ADR 0006](adr/0006-add-constants.md), assertions from [ADR 0010](adr/0010-add-assertions.md), tests in comments from [ADR 0012](adr/0012-add-tests-in-comments.md), phase 1 types from [ADR 0011](adr/0011-add-optional-types.md), lists from [ADR 0013](adr/0013-add-lists.md), conditional expressions from [ADR 0007](adr/0007-add-conditional-expressions.md), the comment syntax from [ADR 0008](adr/0008-add-block-comments-and-shebang.md) and phase 1 forwarding from [ADR 0009](adr/0009-add-delegation.md). It is not a complete formal grammar or a promise of full Lox compatibility. The earlier Chapter 14–16 notes and unpublished learning-thread drafts describe older behavior or proposals, not the current supported language.
 
-The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, CONST-01 to CONST-05 cover constants, ASSERT-01 and ASSERT-02 cover assertions, TEST-01 to TEST-03 cover tests in comments, and TYPE-01 to TYPE-04 cover types, for 74 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
+The **50 rule identifiers** from the earlier reference are preserved in the relevant sections for test mapping. LEX-07 to LEX-09 cover comments, OBJ-06 to OBJ-10 cover forwarding, EVAL-04 and EVAL-05 cover conditional expressions, CONST-01 to CONST-05 cover constants, ASSERT-01 and ASSERT-02 cover assertions, TEST-01 to TEST-03 cover tests in comments, TYPE-01 to TYPE-04 cover types, and LIST-01 to LIST-04 cover lists, for 78 in total. They do not mean every boundary or interaction is tested. “Current observation” also does not mean “deliberate language difference.” Investigate unexpected behavior before treating it as a permanent rule.
 
 Existing test entry points:
 
@@ -1032,11 +1094,12 @@ Existing test entry points:
 | Assertions | Assertion cases in `TestCLI`; `testdata/smoke.zac` |
 | Tests in comments | Doc test cases in `TestCLI` |
 | Types | `types:` cases in `TestCLI`; `testdata/smoke.zac` |
+| Lists | `lists:` cases in `TestCLI`, `TestVMListMatchesGoSlice`, `TestVMGCLists`; `testdata/smoke.zac` |
 | Lint and internal bytecode | `TestGlobalLint`, VM tests and examples |
 | Limits and constants | Argument/local/jump/frame cases in `TestCLI`; `TestChunkWriteConstant` |
 | Memory preservation and reclamation | `gc_test.go`, `concurrent_gc_test.go`, `TestVMCollectsDiscardedStrings` |
 
-The smoke script checks 68 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
+The smoke script checks 70 conditions and runs through `TestCLI`. The exploratory upstream runner passed 183 selected Lox fixtures, not the whole corpus; it does not verify compile-error messages/locations and is not yet a maintained repository command.
 
 GitHub Actions runs vet, the full Go test suite and race checks on pushes and pull requests. Still needed: a reviewed test mapping for every rule, stronger diagnostic checks, bounded fuzz targets and the complete upstream-corpus inventory. Code coverage and this guide do not prove complete language conformance.
 

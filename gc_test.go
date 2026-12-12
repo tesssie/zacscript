@@ -81,6 +81,45 @@ func TestVMGCConstants(t *testing.T) {
 	})
 }
 
+func TestVMGCLists(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		if vm.Interpret(`
+			var root = ["ke" + "pt", ["nest" + "ed"]];
+			push(root, root);
+			push(root, "gone" + "Item");
+			var map = HashMap(); map["list"] = root; push(root, map);
+			var map = nil;
+		`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("could not create cyclic list graph under stress GC")
+		}
+		vm.waitForGC()
+		for range 2 {
+			vm.collectGarbage()
+			for _, text := range []string{"kept", "nested", "goneItem", "list"} {
+				if _, found := vm.strings.Get(StringValue(text)); !found {
+					t.Fatalf("list graph lost %q", text)
+				}
+			}
+		}
+		if vm.Interpret(`remove(root, 3); var result = root[1][0] == ("nes" + "ted");`) != InterpretOK ||
+			vm.globals.bindings[vm.globals.ids["result"]].value != BoolValue(true) || vm.Interpret("") != InterpretOK {
+			t.Fatal("list read or removal failed")
+		}
+		vm.collectGarbage()
+		if _, found := vm.strings.Get(StringValue("goneItem")); found {
+			t.Fatal("removed list item retained its string")
+		}
+		if vm.Interpret(`var root = nil;`) != InterpretOK || vm.Interpret("") != InterpretOK {
+			t.Fatal("could not release cyclic list graph")
+		}
+		vm.collectGarbage()
+		if vm.strings.count != 0 {
+			t.Fatal("unreachable cyclic lists retained strings")
+		}
+	})
+}
+
 func TestVMGCHashMaps(t *testing.T) {
 	withCollectors(t, func(t *testing.T, vm *VM) {
 		vm.stressGC = true

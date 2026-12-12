@@ -115,6 +115,11 @@ func (g *globalTable) intern(name string) (int, bool) {
 		binding.value = Value{kind: nativeKind, native: lenNative}
 		binding.defined = true
 		binding.static = nativeType(name, 1, staticType{kind: typeNum})
+	case "push", "pop", "insert", "remove":
+		native := map[string]nativeFunction{"push": pushNative, "pop": popNative, "insert": insertNative, "remove": removeNative}[name]
+		binding.value = Value{kind: nativeKind, native: native}
+		binding.defined = true
+		binding.static = listNativeTypes[native]
 	}
 	g.bindings = append(g.bindings, binding)
 	return id, true
@@ -344,6 +349,13 @@ func (vm *VM) run() InterpretResult {
 					vm.Stack[slot] = callee
 					errorMessage = vm.callValue(callee, count, slot)
 				}
+			} else if indexed && vm.Stack[slot].kind == listKind {
+				list := vm.Stack[slot].list
+				var index int
+				if index, errorMessage = list.index(name, false); errorMessage == "" {
+					vm.Stack[slot] = list.items[index]
+					errorMessage = vm.callValue(list.items[index], count, slot)
+				}
 			} else {
 				errorMessage = vm.invoke(name, count, slot)
 			}
@@ -390,6 +402,29 @@ func (vm *VM) run() InterpretResult {
 				if !frame.constantsInterned {
 					name = vm.intern(name.object.text, false)
 				}
+			}
+			if indexed && receiver.kind == listKind {
+				list := receiver.list
+				var index int
+				if index, errorMessage = list.index(name, false); errorMessage != "" {
+					break
+				}
+				result := vm.Stack[vm.StackTop-1]
+				if set {
+					if !vm.matches(list.item, result) {
+						errorMessage = listItemMessage(list.item, valueTypeName(result))
+						break
+					}
+					list.items[index] = result
+				} else {
+					result = list.items[index]
+					if result.kind == stringKind {
+						result = vm.intern(result.object.text, false)
+					}
+				}
+				vm.truncateStack(slot)
+				vm.push(result)
+				break
 			}
 			if indexed && receiver.kind == hashMapKind {
 				var result Value
@@ -532,6 +567,48 @@ func (vm *VM) run() InterpretResult {
 				}
 			}
 			vm.IP += distance
+		case OpList:
+			count, ok := vm.Chunk.readOperand(vm.IP, 1)
+			index, typeOK := vm.Chunk.readOperand(vm.IP+1, 3)
+			if !ok || !typeOK || index >= len(vm.Chunk.typeChecks) || available < count {
+				return InterpretRuntimeError
+			}
+			vm.IP += 4
+			list := &ObjList{items: make([]Value, count), item: vm.Chunk.typeChecks[index].typ}
+			copy(list.items, vm.Stack[vm.StackTop-count:])
+			for _, item := range list.items {
+				if !vm.matches(list.item, item) {
+					errorMessage = listItemMessage(list.item, valueTypeName(item))
+					break
+				}
+			}
+			if errorMessage != "" {
+				break
+			}
+			vm.truncateStack(vm.StackTop - count)
+			vm.push(Value{kind: listKind, list: list})
+		case OpForEach:
+			// The loop keeps the list, the next position and the item in three
+			// adjacent locals.
+			slot, ok := vm.Chunk.readOperand(vm.IP, 3)
+			distance, jumpOK := vm.Chunk.readOperand(vm.IP+3, 2)
+			slot += frame.base
+			if !ok || !jumpOK || slot+2 >= vm.StackTop {
+				return InterpretRuntimeError
+			}
+			vm.IP += 5
+			if vm.Stack[slot].kind != listKind {
+				errorMessage = "Can only loop over a list."
+				break
+			}
+			items := vm.Stack[slot].list.items
+			position := int(vm.Stack[slot+1].number)
+			if position >= len(items) {
+				vm.IP += distance
+				break
+			}
+			vm.Stack[slot+1] = NumberValue(float64(position + 1))
+			vm.Stack[slot+2] = items[position]
 		case OpCheckType:
 			index, ok := vm.Chunk.readOperand(vm.IP, 3)
 			if !ok || index >= len(vm.Chunk.typeChecks) || available < 1 {
@@ -660,9 +737,9 @@ func unaryOperation(instruction byte, operand Value) (Value, string) {
 func binaryOperation(instruction byte, left, right Value) (Value, string) {
 	switch instruction {
 	case OpEqual:
-		return BoolValue(left == right), ""
+		return BoolValue(valuesEqual(left, right, nil)), ""
 	case OpNotEqual:
-		return BoolValue(left != right), ""
+		return BoolValue(!valuesEqual(left, right, nil)), ""
 	}
 	if left.kind != numberKind || right.kind != numberKind {
 		if instruction == OpAdd {
@@ -775,10 +852,14 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 				result = Value{kind: hashMapKind, hashMap: &ObjHashMap{}}
 			} else {
 				value := vm.Stack[slot+1]
-				if value.kind != hashMapKind {
-					return "Argument to len must be a HashMap."
+				switch value.kind {
+				case hashMapKind:
+					result = NumberValue(float64(value.hashMap.size))
+				case listKind:
+					result = NumberValue(float64(len(value.list.items)))
+				default:
+					return "Argument to len must be a list or a HashMap."
 				}
-				result = NumberValue(float64(value.hashMap.size))
 			}
 			break
 		}
@@ -788,6 +869,16 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 			}
 			result = NumberValue(time.Since(clockStart).Seconds())
 			break
+		}
+		switch callee.native {
+		case pushNative, popNative, insertNative, removeNative:
+			var message string
+			if result, message = vm.callListNative(callee.native, count, slot); message != "" {
+				return message
+			}
+			vm.truncateStack(slot)
+			vm.push(result)
+			return ""
 		}
 		if callee.native != hasFieldNative && callee.native != deleteNative && callee.native != hasNative {
 			return "Invalid native function."
@@ -840,6 +931,58 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 	vm.truncateStack(slot)
 	vm.push(result)
 	return ""
+}
+
+// callListNative runs push, pop, insert or remove on the list argument.
+func (vm *VM) callListNative(native nativeFunction, count, slot int) (Value, string) {
+	name := [...]string{pushNative: "push", popNative: "pop", insertNative: "insert", removeNative: "remove"}[native]
+	arity := [...]int{pushNative: 2, popNative: 1, insertNative: 3, removeNative: 2}[native]
+	if count != arity {
+		return Value{}, fmt.Sprintf("Expected %d arguments but got %d.", arity, count)
+	}
+	if vm.Stack[slot+1].kind != listKind {
+		return Value{}, "First argument to " + name + " must be a list."
+	}
+	list := vm.Stack[slot+1].list
+	switch native {
+	case pushNative:
+		value := vm.Stack[slot+2]
+		if !vm.matches(list.item, value) {
+			return Value{}, listItemMessage(list.item, valueTypeName(value))
+		}
+		list.items = append(list.items, value)
+	case popNative:
+		if len(list.items) == 0 {
+			return Value{}, "Cannot pop from an empty list."
+		}
+		last := list.items[len(list.items)-1]
+		list.items[len(list.items)-1] = Value{}
+		list.items = list.items[:len(list.items)-1]
+		return last, ""
+	case insertNative:
+		index, message := list.index(vm.Stack[slot+2], true)
+		if message != "" {
+			return Value{}, message
+		}
+		value := vm.Stack[slot+3]
+		if !vm.matches(list.item, value) {
+			return Value{}, listItemMessage(list.item, valueTypeName(value))
+		}
+		list.items = append(list.items, Value{})
+		copy(list.items[index+1:], list.items[index:])
+		list.items[index] = value
+	case removeNative:
+		index, message := list.index(vm.Stack[slot+2], false)
+		if message != "" {
+			return Value{}, message
+		}
+		removed := list.items[index]
+		copy(list.items[index:], list.items[index+1:])
+		list.items[len(list.items)-1] = Value{}
+		list.items = list.items[:len(list.items)-1]
+		return removed, ""
+	}
+	return Value{}, ""
 }
 
 func (vm *VM) invoke(name Value, count, slot int) string {

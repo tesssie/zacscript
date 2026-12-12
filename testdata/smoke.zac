@@ -197,6 +197,14 @@ begin { typedFee(untyped["amount"]); } rescue { typeErrorRescued = true; }
 check(typeErrorRescued, "rescue a type check that fails while running");
 print "PASS types";
 
+var basket = ["tea", "milk"];
+push(basket, "bread");
+check(len(basket) == 3 and basket[2] == "bread" and pop(basket) == "bread", "list push, index and pop");
+var listTotal = 0;
+for (var amount in [1, 2, 3]) { listTotal = listTotal + amount; }
+check(listTotal == 6 and [1, [2]] == [1, [2]], "loop over a list and compare contents");
+print "PASS lists";
+
 // Allocation pressure exercises live map/instance/method graphs through the
 // public CLI. Host-side GC tests separately verify collection and reclamation.
 map["ke" + "pt"] = "va" + "lue";

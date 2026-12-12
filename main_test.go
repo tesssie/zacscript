@@ -361,6 +361,68 @@ Account(m["n"]);
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
+	lists := filepath.Join(dir, "lists.zac")
+	if err := os.WriteFile(lists, []byte(`var cart = ["tea", "milk"];
+push(cart, "bread");
+cart[1] = "oat milk";
+print len(cart);
+print cart;
+print pop(cart);
+insert(cart, 0, "coffee");
+insert(cart, 2, "jam");
+print remove(cart, 1);
+print cart;
+var shared = cart; push(shared, "cake"); print cart[3];
+print [1, [2, 3]] == [1, [2, 3]];
+print [1, 2] == [2, 1];
+print [1, "a", nil, true, HashMap(), [], ];
+var self = []; push(self, self); print self; print self == self;
+var grow = [1]; var seen = 0;
+for (var x in grow) { seen = seen + 1; if (len(grow) < 4) push(grow, x + 1); }
+print seen;
+for (var i in [1, 2, 3]) { if (i == 2) next; print i; }
+fun total(prices: [num]): num { var sum = 0; for (var p in prices) { sum = sum + p; } return sum; }
+print total([1.5, 2.5]) + total([]);
+var calls = [clock, len]; print calls[1]([1, 2, 3]);
+class Engine { start() { return "vroom"; } }
+class Car { delegate engine: Engine; init() { this.engine = Engine(); } }
+var engines: [Engine] = []; push(engines, Car()); print engines[0].start();
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listErrors := filepath.Join(dir, "list-errors.zac")
+	if err := os.WriteFile(listErrors, []byte(`var prices = [1.5, 2.0];
+push(prices, "tea");
+prices[0] = "free";
+var first = prices[0]; first = "x";
+var cart: [str] = [1];
+prices["a"];
+insert(prices, "0", 1);
+push(5, 1);
+for (var x in 5) {}
+const L = [1];
+fun names(): [str] { return [1]; }
+pop(prices, 1);
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listChecks := filepath.Join(dir, "list-checks.zac")
+	if err := os.WriteFile(listChecks, []byte(`var xs = [10, 20, 30];
+var m = HashMap(); m["s"] = "x"; m["i"] = 3; m["half"] = 0.5;
+begin { xs[m["i"]]; } rescue { print "past the end"; }
+begin { xs[m["half"]]; } rescue { print "fraction"; }
+begin { xs[m["i"]] = 1; } rescue { print "cannot grow by index"; }
+begin { pop([]); } rescue { print "empty pop"; }
+fun addAnything(list, v) { push(list, v); }
+begin { addAnything(xs, "tea"); } rescue { print "typed list keeps its type"; }
+var loose = [1, "a"]; addAnything(loose, nil); print loose;
+fun total(prices: [num]): num { return 0; }
+begin { total(loose); } rescue { print "flexible list is not [num]"; }
+begin { for (var v in m["s"]) {} } rescue { print "loop over a non-list"; }
+xs[-1];
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	invalidReturn := filepath.Join(dir, "invalid-return.zac")
 	if err := os.WriteFile(invalidReturn, []byte("return 42;"), 0600); err != nil {
 		t.Fatal(err)
@@ -415,8 +477,9 @@ Account(m["n"]);
 				"PASS HashMaps\n" +
 				"PASS errors, rescue and retry\n" +
 				"PASS types\n" +
+				"PASS lists\n" +
 				"PASS allocation pressure and retained graphs\n" +
-				"68\nALL CHECKS PASSED\n", ""},
+				"70\nALL CHECKS PASSED\n", ""},
 		{"operator precedence and associativity", nil, "-2 * 3 + 24 / 4 / 2 - 1\n", 0, "> -4\n> \n", ""},
 		{"long constant instruction", nil, strings.Repeat("1 + ", 256) + "1\n", 0, "> 257\n> \n", ""},
 		{"trace executes source", []string{"-trace"}, "2\n", 0, "> " + traceOutput + "> \n", ""},
@@ -459,7 +522,8 @@ Account(m["n"]);
 		{"256 parameters are rejected", nil, "fun excessive(" + strings.Join(parameters, ",") + ") {}\n", 0, "> > \n", "Cannot have more than 255 parameters."},
 		{"256 arguments are rejected", nil, "fun excessive() {} excessive(" + strings.Join(arguments, ",") + ");\n", 0, "> > \n", "Cannot have more than 255 arguments."},
 		{"clock is a first-class monotonic native", nil, "var now = clock; var start = now(); print now() >= start; { var clock = 7; print clock; } print clock;\n", 0, "> true\n7\n<native fn>\n> \n", ""},
-		{"clock validates arity", nil, "clock(1);\n", 0, "> > \n", "Runtime error: Expected 0 arguments but got 1."},
+		{"clock validates arity", nil, "clock(1);\n", 0, "> > \n", "[line 1] Error at ')': Expected 0 arguments but got 1."},
+		{"built-in arity is checked while running through a flexible variable", nil, "var c; c = clock; c(1);\n", 0, "> > \n", "Runtime error: Expected 0 arguments but got 1."},
 		{"parameters and body locals share a scope", nil, "fun duplicate(a) { var a; }\n", 0, "> > \n", "Already a variable with this name in this scope."},
 		{"duplicate parameters", nil, "fun duplicate(a, a) {}\n", 0, "> > \n", "Already a variable with this name in this scope."},
 		{"nested functions cannot capture locals before closures", nil, "var captured = 99; fun outer() { var captured = 1; fun inner() { return captured; } }\n", 0, "> > \n", "Cannot capture an enclosing local variable before closures are supported."},
@@ -472,10 +536,10 @@ Account(m["n"]);
 		{"HashMap missing key diagnostic and REPL reuse", nil, "var m = HashMap(); print m[1];\nprint len(m);\n", 0, "> > 0\n> \n", "Runtime error: Undefined map key."},
 		{"HashMap rejects NaN in all key operations", nil, `var m = HashMap(); var n = 0 / 0; var caught = 0; begin { m[n] = 1; } rescue { caught = caught + 1; } begin { m[n]; } rescue { caught = caught + 1; } begin { has(m, n); } rescue { caught = caught + 1; } begin { delete(m, n); } rescue { caught = caught + 1; } begin { m[n](); } rescue { caught = caught + 1; } print caught; print len(m);` + "\n", 0, "> 5\n0\n> \n", ""},
 		{"HashMap rejects object keys", nil, "var m = HashMap(); m[HashMap()] = 1;\n", 0, "> > \n", "Runtime error: Map keys must be strings, numbers, booleans, or nil."},
-		{"HashMap constructor arity", nil, "HashMap(1);\n", 0, "> > \n", "Runtime error: Expected 0 arguments but got 1."},
-		{"HashMap helper types", nil, "len(nil);\n", 0, "> > \n", "Runtime error: Argument to len must be a HashMap."},
+		{"HashMap constructor arity", nil, "HashMap(1);\n", 0, "> > \n", "[line 1] Error at ')': Expected 0 arguments but got 1."},
+		{"HashMap helper types", nil, "len(nil);\n", 0, "> > \n", "Runtime error: Argument to len must be a list or a HashMap."},
 		{"HashMap has helper types", nil, "has(nil, 1);\n", 0, "> > \n", "Runtime error: First argument to has must be a HashMap."},
-		{"HashMap has helper arity", nil, "has(HashMap());\n", 0, "> > \n", "Runtime error: Expected 2 arguments but got 1."},
+		{"HashMap has helper arity", nil, "has(HashMap());\n", 0, "> > \n", "[line 1] Error at ')': Expected 2 arguments but got 1."},
 		{"HashMap keeps fields separate", nil, "var m = HashMap(); print m.name;\n", 0, "> > \n", "Runtime error: Only instances have properties."},
 		{"HashMap builtins can be aliased and shadowed", nil, `var make = HashMap; var size = len; var contains = has; { var HashMap = 7; var has = 8; var len = 9; print HashMap + has + len; } var m = make(); print size(m); print contains(m, nil);` + "\n", 0, "> 24\n0\nfalse\n> \n", ""},
 		{"classes, instances, aliasing and local class identity", nil, "class Pair {} print Pair; var p = Pair(); print p; var alias = p; alias.first = 3; p.second = 5; print p.first + p.second; print alias == p; print p == Pair(); var Original = Pair; { class Pair {} print Original == Pair; } print Original == Pair;\n", 0, "> Pair\nPair instance\n8\ntrue\nfalse\nfalse\ntrue\n> \n", ""},
@@ -485,7 +549,7 @@ Account(m["n"]);
 		{"calls evaluate arguments before arity failure", nil, "class Box {} var n = 0; begin { Box(n = n + 1); } rescue { print n; } print Box();\n", 0, "> 1\nBox instance\n> \n", ""},
 		{"field helpers are ordinary shadowable values", nil, "var check = hasField; { var hasField = 7; print hasField; } class Box {} var b = Box(); b.check = check; print b.check(b, \"check\"); print delete == hasField;\n", 0, "> 7\ntrue\nfalse\n> \n", ""},
 		{"class constructor arity", nil, "class Box {} Box(1);\n", 0, "> > \n", "Runtime error: Expected 0 arguments but got 1."},
-		{"native helper arity", nil, "hasField(nil);\n", 0, "> > \n", "Runtime error: Expected 2 arguments but got 1."},
+		{"native helper arity", nil, "hasField(nil);\n", 0, "> > \n", "[line 1] Error at ')': Expected 2 arguments but got 1."},
 		{"noncallable value", nil, "123();\n", 0, "> > \n", "Runtime error: Can only call functions and classes."},
 		{"missing field diagnostic", nil, "class Box {} print Box().absent;\n", 0, "> > \n", "[line 1] Runtime error: Undefined property 'absent'."},
 		{"property get rejects noninstances", nil, "print 123.field;\n", 0, "> > \n", "Runtime error: Only instances have properties."},
@@ -641,6 +705,25 @@ Account(m["n"]);
 		{"types: values of unknown type are checked while running", []string{typeChecks}, "", 70,
 			"0.06\nargument\nimplicit nil return\nnil\nreturn\nfixed local\nfixed global\nvroom\nclass type\n",
 			"[line 22] Runtime error: Account expects owner to be str, got num.\nRuntime error while executing source.\n"},
+		{"lists: literals, built-ins, equality, printing and loops", []string{lists}, "", 0,
+			"3\n[\"tea\", \"oat milk\", \"bread\"]\nbread\ntea\n[\"coffee\", \"jam\", \"oat milk\"]\ncake\ntrue\nfalse\n" +
+				"[1, \"a\", nil, true, <HashMap>, []]\n[[...]]\ntrue\n4\n1\n3\n4\n3\nvroom\n", ""},
+		{"lists: mismatches between known types are compile errors", []string{listErrors}, "", 65, "", "" +
+			"[line 2] Error at '\"tea\"': List holds num, so it cannot hold str.\n" +
+			"[line 3] Error at '\"free\"': List holds num, so it cannot hold str.\n" +
+			"[line 4] Error at 'first': first is num, so it cannot hold str.\n" +
+			"[line 5] Error at '1': List holds str, so it cannot hold num.\n" +
+			"[line 6] Error at '\"a\"': List index must be a whole number.\n" +
+			"[line 7] Error at '\"0\"': List index must be a whole number.\n" +
+			"[line 8] Error at '5': First argument to push must be a list.\n" +
+			"[line 9] Error at 'for': Can only loop over a list.\n" +
+			"[line 10] Error at '[': Constant expression cannot create a list.\n" +
+			"[line 11] Error at '1': List holds str, so it cannot hold num.\n" +
+			"[line 12] Error at ')': Expected 1 arguments but got 2.\n"},
+		{"lists: indexes and item types are checked while running", []string{listChecks}, "", 70,
+			"past the end\nfraction\ncannot grow by index\nempty pop\ntyped list keeps its type\n[1, \"a\", nil]\nflexible list is not [num]\nloop over a non-list\n",
+			"[line 13] Runtime error: List index -1 is out of range for a list of length 3.\nRuntime error while executing source.\n"},
+		{"lists: a global list keeps its item type across prompt inputs", nil, "var xs = [1];\npush(xs, \"a\");\npush(xs, 2); print xs;\n", 0, "> > > [1, 2]\n> \n", "[line 1] Error at '\"a\"': List holds num, so it cannot hold str.\n"},
 		{"types: assigning another function drops the old signature", nil, "fun one(a) { return a; } fun two(a, b) { return b; } { var flag = true; one = two; flag = false; } print one(1, 2);\n", 0, "> 2\n> \n", ""},
 		{"types: a global keeps its type across prompt inputs until redeclared", nil, "var x = 1;\nx = \"a\";\nfun f(v) { x = v; }\nf(\"a\");\nvar x = \"text\";\nf(2);\n", 0, "> > > > > > > \n", "" +
 			"[line 1] Error at 'x': x is num, so it cannot hold str.\n" +

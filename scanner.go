@@ -63,6 +63,7 @@ const TokenLeftBracket TokenType = 54
 const TokenRightBracket TokenType = 55
 const TokenConst TokenType = 56
 const TokenAssert TokenType = 57
+const TokenIn TokenType = 58
 
 type Token struct {
 	Type   TokenType
@@ -398,6 +399,9 @@ func (s *Scanner) identifierType() TokenType {
 			}
 		}
 	case 'i':
+		if s.Source[s.Start:s.Current] == "in" {
+			return TokenIn
+		}
 		return s.checkKeyword(1, 1, "f", TokenIf)
 	case 'n':
 		if s.Current-s.Start > 1 && s.Source[s.Start+1] == 'e' {

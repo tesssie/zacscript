@@ -45,6 +45,10 @@ type parser struct {
 	definedGlobals map[string]bool
 	// exprType is the type of the expression compiled last (ADR 0011).
 	exprType staticType
+	// expected is the type of the place the next expression is stored in.
+	// Only a list literal right at the start uses it, so [] in
+	// var xs: [num] = []; makes a list of num.
+	expected staticType
 	// Global types declared by this input, committed to the global bindings
 	// only if the whole input compiles. mixedGlobals are declared twice with
 	// different types, so while running they stay flexible.
@@ -313,6 +317,10 @@ func (p *parser) typeAnnotation() staticType {
 	switch {
 	case p.match(TokenFun):
 		typ.kind = typeFun
+	case p.match(TokenLeftBracket):
+		item := p.typeAnnotation()
+		p.consume(TokenRightBracket, "Expect ']' after list item type.")
+		typ = staticType{kind: typeList, item: &item}
 	case p.match(TokenIdentifier):
 		if kind, ok := builtinTypes[p.previous.Lexeme]; ok {
 			typ.kind = kind
@@ -367,7 +375,8 @@ func (p *parser) globalType(name string) staticType {
 	if typ, ok := p.pendingGlobalTypes[name]; ok {
 		return typ
 	}
-	if id, ok := p.vm.globals.ids[name]; ok {
+	// Interning gives a built-in such as push its type on its first use.
+	if id, ok := p.vm.globals.intern(name); ok {
 		return p.vm.globals.bindings[id].static
 	}
 	return staticType{}
@@ -399,6 +408,7 @@ func (p *parser) returnStatement() {
 			p.errorAt(keyword, "Cannot return a value from an initializer.")
 			return
 		}
+		p.expected = p.function.result
 		p.parsePrecedence(precAssignment)
 		p.checkReturn(keyword)
 		p.consume(TokenSemicolon, "Expect ';' after return value.")
@@ -424,7 +434,10 @@ func (p *parser) varDeclaration() {
 	if p.panicMode {
 		return
 	}
-	name := p.previous
+	p.varDeclarationNamed(p.previous)
+}
+
+func (p *parser) varDeclarationNamed(name Token) {
 	var declared staticType
 	annotated := p.match(TokenColon)
 	if annotated {
@@ -434,6 +447,7 @@ func (p *parser) varDeclaration() {
 		return
 	}
 	if p.match(TokenEqual) {
+		p.expected = declared
 		p.parsePrecedence(precAssignment)
 	} else {
 		p.chunk.Write(OpNil, name.Line)
@@ -973,7 +987,15 @@ func (p *parser) forStatement() {
 	switch {
 	case p.match(TokenSemicolon):
 	case p.match(TokenVar):
-		p.varDeclaration()
+		p.consume(TokenIdentifier, "Expect variable name.")
+		if p.panicMode {
+			return
+		}
+		if name := p.previous; p.match(TokenIn) {
+			p.forInStatement(keyword, name)
+			return
+		}
+		p.varDeclarationNamed(p.previous)
 	case p.match(TokenConst):
 		// The increment would assign it. Read it as a var so the rest of the
 		// loop parses normally and this is the only error.
@@ -1305,9 +1327,13 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	}
 	p.advance()
 	p.exprType = staticType{}
+	expected := p.expected
+	p.expected = staticType{}
 	canAssign := minimum == precAssignment
 	if p.previous.Type == TokenIdentifier {
 		p.variable(canAssign)
+	} else if p.previous.Type == TokenLeftBracket {
+		p.listLiteral(expected)
 	} else if p.previous.Type == TokenThis {
 		if p.classDepth == 0 {
 			p.errorAt(p.previous, "Cannot use 'this' outside of a class.")
@@ -1381,6 +1407,7 @@ func (p *parser) namedVariable(name Token, canAssign bool) {
 	}
 	opcode := get
 	if canAssign && p.match(TokenEqual) {
+		p.expected = typ
 		p.parsePrecedence(precAssignment)
 		opcode = set
 		if p.panicMode {
@@ -1528,7 +1555,7 @@ func (p *parser) call() {
 		return
 	}
 	callee := p.exprType
-	count, types, starts := p.argumentList()
+	count, types, starts := p.argumentList(callee)
 	if p.panicMode {
 		return
 	}
@@ -1536,6 +1563,8 @@ func (p *parser) call() {
 	p.chunk.Write(byte(count), p.previous.Line)
 	p.exprType = staticType{}
 	switch {
+	case listNative(callee) != "":
+		p.checkListCall(listNative(callee), count, types, starts)
 	case callee.kind == typeClass:
 		p.exprType = staticType{kind: typeInstance, name: callee.name}
 	case callee.kind == typeFun && callee.signature != nil && !callee.nilable:
@@ -1553,9 +1582,52 @@ func (p *parser) call() {
 	}
 }
 
+// listNative names the list built-in a callee is, or returns "".
+func listNative(callee staticType) string {
+	for _, typ := range listNativeTypes {
+		if callee.signature != nil && callee.signature == typ.signature {
+			return typ.signature.name
+		}
+	}
+	return ""
+}
+
+// checkListCall checks push, pop, insert and remove against the list's item
+// type, and gives pop and remove the item type as their result.
+func (p *parser) checkListCall(name string, count int, types []staticType, starts []Token) {
+	arity := map[string]int{"push": 2, "pop": 1, "insert": 3, "remove": 2}[name]
+	if count != arity {
+		p.ruleError(p.previous, fmt.Sprintf("Expected %d arguments but got %d.", arity, count))
+		return
+	}
+	list := types[0]
+	if certain(list) && list.kind != typeList {
+		p.ruleError(starts[0], "First argument to "+name+" must be a list.")
+		return
+	}
+	if (name == "insert" || name == "remove") && certain(types[1]) && types[1].kind != typeNum {
+		p.ruleError(starts[1], "List index must be a whole number.")
+	}
+	if list.item == nil {
+		return
+	}
+	if value := count - 1; name == "push" || name == "insert" {
+		if accepts(*list.item, types[value]) == verdictNo {
+			p.ruleError(starts[value], listItemMessage(*list.item, types[value].String()))
+		}
+	} else {
+		p.exprType = *list.item
+	}
+}
+
 // argumentList returns the number of arguments, with each one's type and
-// first token for messages.
-func (p *parser) argumentList() (int, []staticType, []Token) {
+// first token for messages. Each argument may be a list literal that takes
+// its item type from the parameter it is passed to.
+func (p *parser) argumentList(callees ...staticType) (int, []staticType, []Token) {
+	var sig *signature
+	if len(callees) > 0 && callees[0].kind == typeFun {
+		sig = callees[0].signature
+	}
 	clear(p.knownClasses) // A call can rebind any global class name.
 	count := 0
 	var types []staticType
@@ -1567,6 +1639,15 @@ func (p *parser) argumentList() (int, []staticType, []Token) {
 				return count, types, starts
 			}
 			starts = append(starts, p.current)
+			switch {
+			case sig != nil && listNative(callees[0]) != "":
+				// The value pushed or inserted can take the list's item type.
+				if isValue := count == len(sig.params)-1 && count > 0; isValue && types[0].item != nil {
+					p.expected = *types[0].item
+				}
+			case sig != nil && count < len(sig.params):
+				p.expected = sig.params[count].typ
+			}
 			p.parsePrecedence(precAssignment)
 			types = append(types, p.exprType)
 			count++
@@ -1629,13 +1710,29 @@ func (p *parser) subscript(canAssign bool) {
 		p.errorAt(p.previous, "Constant expression cannot access fields or map entries.")
 		return
 	}
+	receiver := p.exprType
+	start := p.current
 	p.parsePrecedence(precAssignment)
 	p.consume(TokenRightBracket, "Expect ']' after field name.")
 	end := p.previous
+	var item staticType // A typed list's items have a known type.
+	if receiver.kind == typeList && !receiver.nilable {
+		if certain(p.exprType) && p.exprType.kind != typeNum {
+			p.ruleError(start, "List index must be a whole number.")
+		}
+		if receiver.item != nil {
+			item = *receiver.item
+		}
+	}
 	opcode := OpGetIndex
 	if canAssign && p.match(TokenEqual) {
+		valueStart := p.current
+		p.expected = item
 		p.parsePrecedence(precAssignment)
 		opcode = OpSetIndex
+		if accepts(item, p.exprType) == verdictNo {
+			p.ruleError(valueStart, listItemMessage(item, p.exprType.String()))
+		}
 	} else if p.match(TokenLeftParen) {
 		count, _, _ := p.argumentList()
 		if !p.panicMode {
@@ -1645,7 +1742,7 @@ func (p *parser) subscript(canAssign bool) {
 		p.exprType = staticType{}
 		return
 	} else {
-		p.exprType = staticType{}
+		p.exprType = item
 	}
 	if !p.panicMode {
 		p.chunk.Write(opcode, end.Line)
@@ -1799,4 +1896,115 @@ func (p *parser) conditional() {
 	p.parsePrecedence(precConditional)
 	p.patchJump(endJump, colon)
 	p.exprType = sameType(middle, p.exprType)
+}
+
+// listLiteral compiles [a, b, c]. The list's item type is the expected one
+// when the literal is stored in a typed place, or else the items' shared
+// type. Mixed or unknown items, and [], give a flexible list.
+func (p *parser) listLiteral(expected staticType) {
+	open := p.previous
+	if p.folding {
+		p.errorAt(open, "Constant expression cannot create a list.")
+		return
+	}
+	var want *staticType
+	if expected.kind == typeList {
+		want = expected.item
+	}
+	count := 0
+	var shared staticType
+	mixed := false
+	for p.current.Type != TokenRightBracket && !p.panicMode {
+		if count == 255 {
+			p.errorAt(p.current, "Cannot have more than 255 items in a list literal.")
+			return
+		}
+		start := p.current
+		if want != nil {
+			p.expected = *want
+		}
+		p.parsePrecedence(precAssignment)
+		switch {
+		case want != nil:
+			if accepts(*want, p.exprType) == verdictNo {
+				p.ruleError(start, listItemMessage(*want, p.exprType.String()))
+			}
+		case count == 0:
+			shared = p.exprType
+			shared.signature = nil // Items need not share one function's signature.
+		case !shared.sameAs(p.exprType):
+			mixed = true
+		}
+		count++
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	p.consume(TokenRightBracket, "Expect ']' after list items.")
+	if p.panicMode {
+		return
+	}
+	var item staticType
+	switch {
+	case want != nil:
+		item = *want
+	case expected.kind == typeList: // A flexible list was asked for.
+	case count > 0 && !mixed && shared.known() && shared.kind != typeNil:
+		item = shared
+	}
+	index := len(p.chunk.typeChecks)
+	if index > maxLongOperand {
+		p.errorAt(open, "Too many list literals.")
+		return
+	}
+	p.chunk.typeChecks = append(p.chunk.typeChecks, typedName{typ: item})
+	p.chunk.Write(OpList, open.Line)
+	p.chunk.Write(byte(count), open.Line)
+	p.chunk.writeOperand(index, 3, open.Line)
+	p.exprType = staticType{kind: typeList}
+	if item.known() {
+		p.exprType.item = &item
+	}
+}
+
+// forInStatement compiles for (var name in list) body. Two hidden locals
+// keep the list and the next position, and the item local follows them, so
+// OP_FOR_EACH finds all three from one slot. The names start with a space,
+// so no program can refer to them.
+func (p *parser) forInStatement(keyword, name Token) {
+	p.parsePrecedence(precAssignment)
+	listType := p.exprType
+	p.consume(TokenRightParen, "Expect ')' after the list to loop over.")
+	if p.panicMode {
+		return
+	}
+	if certain(listType) && listType.kind != typeList {
+		p.ruleError(keyword, "Can only loop over a list.")
+	}
+	slot := len(p.locals)
+	for _, hidden := range []string{" list", " position"} {
+		if hidden == " position" {
+			p.emitValue(NumberValue(0), keyword.Line)
+		}
+		if !p.declareLocal(Token{Type: TokenIdentifier, Lexeme: hidden, Line: keyword.Line}) {
+			return
+		}
+		p.locals[len(p.locals)-1].initialized = true
+	}
+	p.chunk.Write(OpNil, name.Line)
+	if !p.declareLocal(name) {
+		return
+	}
+	p.locals[len(p.locals)-1].initialized = true
+	if listType.item != nil {
+		p.locals[len(p.locals)-1].typ = *listType.item
+	}
+	start := len(p.chunk.Code)
+	p.chunk.Write(OpForEach, keyword.Line)
+	p.chunk.writeOperand(slot, 3, keyword.Line)
+	exit := len(p.chunk.Code)
+	p.chunk.Write(0xFF, keyword.Line)
+	p.chunk.Write(0xFF, keyword.Line)
+	p.loopBody(start, keyword)
+	p.patchJump(exit, keyword)
 }

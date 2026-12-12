@@ -16,6 +16,7 @@ const (
 	typeFun                      // fun: anything callable
 	typeClass                    // a class value itself
 	typeInstance                 // an instance answering every method of the named class
+	typeList                     // list, or [T] when item is set (ADR 0013)
 )
 
 type staticType struct {
@@ -24,6 +25,8 @@ type staticType struct {
 	nilable bool   // Written with a trailing "?".
 	// The signature of a function declared with fun, when known while compiling.
 	signature *signature
+	// The item type of a typed list, [T]. Nil for a flexible list.
+	item *staticType
 }
 
 type signature struct {
@@ -38,19 +41,31 @@ type typedName struct {
 	typ  staticType
 }
 
-var builtinTypes = map[string]typeKind{"num": typeNum, "str": typeStr, "bool": typeBool, "map": typeMap, "fun": typeFun}
+var builtinTypes = map[string]typeKind{"num": typeNum, "str": typeStr, "bool": typeBool, "map": typeMap, "fun": typeFun, "list": typeList}
 
 func (t staticType) known() bool { return t.kind != typeUnknown }
 
 func (t staticType) String() string {
-	name := map[typeKind]string{typeNil: "nil", typeNum: "num", typeStr: "str", typeBool: "bool", typeMap: "map", typeFun: "fun", typeClass: "class"}[t.kind]
+	name := map[typeKind]string{typeNil: "nil", typeNum: "num", typeStr: "str", typeBool: "bool", typeMap: "map", typeFun: "fun", typeClass: "class", typeList: "list"}[t.kind]
 	if t.kind == typeInstance {
 		name = t.name
+	}
+	if t.kind == typeList && t.item != nil {
+		name = "[" + t.item.String() + "]"
 	}
 	if t.nilable {
 		name += "?"
 	}
 	return name
+}
+
+// sameAs reports identical types. Typed lists match only the same item
+// type, so a [Car] is never a [Engine]: one could later receive a Truck.
+func (t staticType) sameAs(other staticType) bool {
+	if t.kind != other.kind || t.name != other.name || t.nilable != other.nilable || (t.item == nil) != (other.item == nil) {
+		return false
+	}
+	return t.item == nil || t.item.sameAs(*other.item)
 }
 
 // fixed returns the type a variable takes from its first value. A nil first
@@ -97,6 +112,16 @@ func accepts(want, got staticType) verdict {
 				result = verdictMaybe
 			}
 		}
+	case typeList:
+		switch {
+		case got.kind != typeList:
+		case want.item == nil:
+			result = verdictYes
+		case got.item == nil:
+			result = verdictMaybe // A flexible list's item type is checked while running.
+		case want.item.sameAs(*got.item):
+			result = verdictYes
+		}
 	default:
 		if got.kind == want.kind {
 			result = verdictYes
@@ -125,6 +150,11 @@ func valueTypeName(value Value) string {
 		return "fun"
 	case hashMapKind:
 		return "map"
+	case listKind:
+		if value.list.item.known() {
+			return "[" + value.list.item.String() + "]"
+		}
+		return "list"
 	}
 	return "nil"
 }
@@ -155,6 +185,8 @@ func (vm *VM) matches(t staticType, value Value) bool {
 		return false
 	case typeClass:
 		return value.kind == classKind
+	case typeList:
+		return value.kind == listKind && (t.item == nil || t.item.sameAs(value.list.item))
 	case typeInstance:
 		if value.kind != instanceKind {
 			return false
@@ -188,6 +220,15 @@ func missingMethod(want, got *ObjClass, required []string) (string, bool) {
 	return "", false
 }
 
+// The list built-ins work on lists of any item type, so call checks them
+// specially (see listCallType); these give their names and arities.
+var listNativeTypes = map[nativeFunction]staticType{
+	pushNative:   nativeType("push", 2, staticType{kind: typeNil}),
+	popNative:    nativeType("pop", 1, staticType{}),
+	insertNative: nativeType("insert", 3, staticType{kind: typeNil}),
+	removeNative: nativeType("remove", 2, staticType{}),
+}
+
 func nativeType(name string, arity int, result staticType) staticType {
 	return staticType{kind: typeFun, signature: &signature{name: name, params: make([]typedName, arity), result: result}}
 }
@@ -198,6 +239,10 @@ func holdMessage(name string, t staticType, got string) string {
 
 func argumentMessage(function string, param typedName, got string) string {
 	return function + " expects " + param.name + " to be " + param.typ.String() + ", got " + got + "."
+}
+
+func listItemMessage(t staticType, got string) string {
+	return "List holds " + t.String() + ", so it cannot hold " + got + "."
 }
 
 func returnMessage(function string, t staticType, got string) string {

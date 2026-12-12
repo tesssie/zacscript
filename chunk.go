@@ -58,6 +58,8 @@ const OpDelegateLong byte = 49
 const OpEndClass byte = 50
 const OpAssert byte = 51
 const OpCheckType byte = 52
+const OpList byte = 53    // count (1 byte), item type (3-byte index into typeChecks)
+const OpForEach byte = 54 // list slot (3 bytes), exit jump (2 bytes)
 
 const maxLongOperand = 0xFFFFFF
 
@@ -150,7 +152,12 @@ func (c *Chunk) addBytecodeConstant(value Value) (int, error) {
 
 func (c *Chunk) writeLongInstruction(opcode byte, index, line int) {
 	c.Write(opcode, line)
-	c.Write(byte(index>>16), line)
-	c.Write(byte(index>>8), line)
-	c.Write(byte(index), line)
+	c.writeOperand(index, 3, line)
+}
+
+// writeOperand appends value as a big-endian operand of width bytes.
+func (c *Chunk) writeOperand(value, width, line int) {
+	for shift := 8 * (width - 1); shift >= 0; shift -= 8 {
+		c.Write(byte(value>>shift), line)
+	}
 }

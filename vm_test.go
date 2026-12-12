@@ -48,6 +48,71 @@ func TestVMDelegateOperandWidths(t *testing.T) {
 	}
 }
 
+// TestVMListMatchesGoSlice runs random list operations, including invalid
+// indexes, against a Go slice.
+func TestVMListMatchesGoSlice(t *testing.T) {
+	var vm VM
+	if vm.Interpret(`var xs = [];`) != InterpretOK {
+		t.Fatal("could not create list")
+	}
+	var reference []float64
+	rng := rand.New(rand.NewSource(1307))
+	for step := range 3000 {
+		index := rng.Intn(len(reference)+3) - 1 // Includes -1 and past the end.
+		valid := index >= 0 && index < len(reference)
+		var operation string
+		want := BoolValue(false) // What a rescued failure gives.
+		switch rng.Intn(6) {
+		case 0, 1:
+			operation = fmt.Sprintf("push(xs, %d); result = len(xs);", step)
+			reference = append(reference, float64(step))
+			want = NumberValue(float64(len(reference)))
+		case 2:
+			operation = "result = pop(xs);"
+			if len(reference) > 0 {
+				want = NumberValue(reference[len(reference)-1])
+				reference = reference[:len(reference)-1]
+			}
+		case 3:
+			operation = fmt.Sprintf("insert(xs, %d, %d); result = xs[%d];", index, step, index)
+			if index >= 0 && index <= len(reference) {
+				reference = append(reference[:index], append([]float64{float64(step)}, reference[index:]...)...)
+				want = NumberValue(float64(step))
+			}
+		case 4:
+			operation = fmt.Sprintf("result = remove(xs, %d);", index)
+			if valid {
+				want = NumberValue(reference[index])
+				reference = append(reference[:index], reference[index+1:]...)
+			}
+		case 5:
+			operation = fmt.Sprintf("result = xs[%d] = %d;", index, step)
+			if valid {
+				reference[index] = float64(step)
+				want = NumberValue(float64(step))
+			}
+		}
+		source := fmt.Sprintf("var result; begin { %s } rescue { result = false; } var size = len(xs);", operation)
+		if vm.Interpret(source) != InterpretOK {
+			t.Fatalf("step %d failed: %s", step, source)
+		}
+		for name, expected := range map[string]Value{"result": want, "size": NumberValue(float64(len(reference)))} {
+			if got := vm.globals.bindings[vm.globals.ids[name]].value; got != expected {
+				t.Fatalf("step %d (%s): %s = %v, want %v", step, operation, name, got, expected)
+			}
+		}
+	}
+	list := vm.globals.bindings[vm.globals.ids["xs"]].value.list
+	if len(list.items) != len(reference) {
+		t.Fatalf("final length %d, want %d", len(list.items), len(reference))
+	}
+	for i, want := range reference {
+		if list.items[i] != NumberValue(want) {
+			t.Fatalf("item %d = %v, want %v", i, list.items[i], want)
+		}
+	}
+}
+
 func TestVMHashMapMatchesGoMap(t *testing.T) {
 	var vm VM
 	if vm.Interpret(`var m = HashMap();`) != InterpretOK {

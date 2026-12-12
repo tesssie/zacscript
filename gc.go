@@ -50,9 +50,18 @@ func (vm *VM) visitRoots(visit func(Value)) {
 	var seenFunctions map[*ObjFunction]bool
 	var seenClasses map[*ObjClass]bool
 	var seenMaps map[*ObjHashMap]bool
+	var seenLists map[*ObjList]bool
 	visitRoot := func(value Value) {
 		visit(value)
 		switch value.kind {
+		case listKind:
+			if seenLists == nil {
+				seenLists = make(map[*ObjList]bool)
+			}
+			if value.list != nil && !seenLists[value.list] {
+				seenLists[value.list] = true
+				pending = append(pending, value)
+			}
 		case hashMapKind:
 			if seenMaps == nil {
 				seenMaps = make(map[*ObjHashMap]bool)
@@ -127,6 +136,12 @@ func (vm *VM) visitRoots(visit func(Value)) {
 		if value.kind == boundMethodKind {
 			visitRoot(Value{kind: instanceKind, instance: value.boundMethod.receiver})
 			visitRoot(Value{kind: functionKind, function: value.boundMethod.method})
+			continue
+		}
+		if value.kind == listKind {
+			for _, item := range value.list.items {
+				visitRoot(item)
+			}
 			continue
 		}
 		if value.kind == functionKind {

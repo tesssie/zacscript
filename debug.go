@@ -27,6 +27,24 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return constantInstruction("OP_CONSTANT_LONG", chunk, offset, 3)
 	case OpAssert:
 		return constantInstruction("OP_ASSERT", chunk, offset, 3)
+	case OpList:
+		count, ok := chunk.readOperand(offset+1, 1)
+		index, typeOK := chunk.readOperand(offset+2, 3)
+		if !ok || !typeOK || index >= len(chunk.typeChecks) {
+			fmt.Printf("%-16s <invalid list>\n", "OP_LIST")
+		} else {
+			fmt.Printf("%-16s %d %s\n", "OP_LIST", count, chunk.typeChecks[index].typ)
+		}
+		return offset + 5
+	case OpForEach:
+		slot, ok := chunk.readOperand(offset+1, 3)
+		distance, jumpOK := chunk.readOperand(offset+4, 2)
+		if !ok || !jumpOK {
+			fmt.Printf("%-16s <missing operand>\n", "OP_FOR_EACH")
+			return len(chunk.Code)
+		}
+		fmt.Printf("%-16s %d -> %d\n", "OP_FOR_EACH", slot, offset+6+distance)
+		return offset + 6
 	case OpCheckType:
 		index, ok := chunk.readOperand(offset+1, 3)
 		if !ok || index >= len(chunk.typeChecks) {

@@ -18,6 +18,7 @@ const (
 	functionKind    valueKind = 7
 	boundMethodKind valueKind = 8
 	hashMapKind     valueKind = 9
+	listKind        valueKind = 10
 )
 
 type nativeFunction uint8
@@ -29,6 +30,10 @@ const (
 	hashMapNative  nativeFunction = 3
 	hasNative      nativeFunction = 4
 	lenNative      nativeFunction = 5
+	pushNative     nativeFunction = 6
+	popNative      nativeFunction = 7
+	insertNative   nativeFunction = 8
+	removeNative   nativeFunction = 9
 )
 
 // Value carries the runtime type alongside its data. The zero value is nil.
@@ -39,6 +44,7 @@ type Value struct {
 	function    *ObjFunction
 	boundMethod *ObjBoundMethod
 	hashMap     *ObjHashMap
+	list        *ObjList
 	number      float64
 	kind        valueKind
 	boolean     bool
@@ -82,6 +88,29 @@ type ObjBoundMethod struct {
 
 // HashMaps reuse Table without treating its tombstones as live entries.
 // Go owns storage; Zacscript traces keys and values for its string collector.
+// ObjList is an ordered, growable list (ADR 0013). A typed list keeps its
+// item type, and every store into it is checked against that type.
+type ObjList struct {
+	items []Value
+	item  staticType
+}
+
+// index converts a list index. With allowEnd, len(list) is also valid, for
+// insert. Negative and fractional indexes are errors (ADR 0013).
+func (l *ObjList) index(key Value, allowEnd bool) (int, string) {
+	if key.kind != numberKind || key.number != math.Trunc(key.number) {
+		return 0, "List index must be a whole number."
+	}
+	limit := len(l.items)
+	if allowEnd {
+		limit++
+	}
+	if key.number < 0 || key.number >= float64(limit) {
+		return 0, fmt.Sprintf("List index %g is out of range for a list of length %d.", key.number, len(l.items))
+	}
+	return int(key.number), ""
+}
+
 type ObjHashMap struct {
 	entries Table
 	size    int
@@ -178,5 +207,61 @@ func PrintValue(value Value) {
 	case hashMapKind:
 		// Do not recursively print entries: maps can contain themselves.
 		fmt.Print("<HashMap>")
+	case listKind:
+		printList(value.list, nil)
 	}
+}
+
+// printList shows strings in quotes, so ["1"] and [1] differ. A list that
+// contains itself prints [...] where it repeats.
+func printList(list *ObjList, open []*ObjList) {
+	for _, outer := range open {
+		if outer == list {
+			fmt.Print("[...]")
+			return
+		}
+	}
+	open = append(open, list)
+	fmt.Print("[")
+	for i, item := range list.items {
+		if i > 0 {
+			fmt.Print(", ")
+		}
+		switch item.kind {
+		case stringKind:
+			fmt.Printf("%q", item.object.text)
+		case listKind:
+			printList(item.list, open)
+		default:
+			PrintValue(item)
+		}
+	}
+	fmt.Print("]")
+}
+
+// valuesEqual is ==: lists compare items in order, everything else as before.
+// A pair of lists already being compared counts as equal only if identical,
+// so comparing lists that contain themselves ends.
+func valuesEqual(a, b Value, open [][2]*ObjList) bool {
+	if a.kind != listKind || b.kind != listKind {
+		return a == b
+	}
+	if a.list == b.list {
+		return true
+	}
+	if len(a.list.items) != len(b.list.items) {
+		return false
+	}
+	for _, pair := range open {
+		if pair == [2]*ObjList{a.list, b.list} {
+			return false
+		}
+	}
+	open = append(open, [2]*ObjList{a.list, b.list})
+	for i := range a.list.items {
+		if !valuesEqual(a.list.items[i], b.list.items[i], open) {
+			return false
+		}
+	}
+	return true
 }

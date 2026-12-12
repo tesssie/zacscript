@@ -68,7 +68,7 @@ print delete(scores, "Alex"); // false: already absent
 
 Keys may be strings, numbers, booleans or `nil`. Key types remain distinct: `1`, `"1"` and `true` are different keys. Strings compare by text; positive and negative zero name the same numeric key. Infinities are supported, but NaN is rejected for reads, writes, membership and deletion. Objects, functions and maps are not valid keys.
 
-`has(map, key)` reports membership; `len(map)` counts **live entries**, not capacity or deleted buckets. Overwriting does not change length; successful deletion decrements it. `delete` retains its existing instance-field behaviour when its first argument is an instance. `hasField` remains instance-only; `has` and `len` are map-only for now. These built-ins are ordinary shadowable values, not new keywords. Map entries use brackets, not dot properties.
+`has(map, key)` reports membership; `len(map)` counts **live entries**, not capacity or deleted buckets. Overwriting does not change length; successful deletion decrements it. `delete` retains its existing instance-field behaviour when its first argument is an instance. `hasField` remains instance-only; `has` is map-only, and `len` also counts list items (see the language guide's lists section). These built-ins are ordinary shadowable values, not new keywords. Map entries use brackets, not dot properties.
 
 Assignment aliases a map rather than copying it. Map equality tests identity, not contents. Printing any map produces `<HashMap>`, so printing cycles cannot recurse indefinitely. There are no map literals, iteration API or ordering guarantees in this first implementation. A VM and its mutable maps are not safe for concurrent use by multiple interpreting callers.
 
