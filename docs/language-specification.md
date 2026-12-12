@@ -871,6 +871,24 @@ Read `err.kind`, `err.message`, `err.cause`, `err.line`, `err.function` and `err
 
 These errors stop compilation in every mode. `-lint` also warns about a literal fallback in a catch-all (EH002) and a direct unbounded retry (EH003). See [the runnable examples](../testdata/exceptions.zac) and [the compiler policy](adr/0016-opinionated-compiler-and-safe-refactoring.md).
 
+### Exception families
+
+Give a repeated list of rescue filters a name. The exception keeps its original class, fields, cause and trace.
+
+```javascript
+exception family LookupFailure { KeyError, IndexError }
+var family = "Smith";
+begin {
+  print HashMap()[family];
+} rescue LookupFailure (err) {
+  print err.kind; // KeyError
+}
+```
+
+Declare a family once at top level, after its members and before using it. Include at least one concrete exception. Built-ins are allowed, duplicates and nested families are not. `family` stays an ordinary name outside this declaration. A family can only appear as a rescue filter. Raise a specific exception and use `ignore;` only with explicitly named concrete exceptions.
+
+Put specific rescues first. After `rescue KeyError`, a later `rescue LookupFailure` still handles `IndexError`. Reversing them is a compile error because the family already covers `KeyError`. Different families can share members across handlers, but each exception may appear only once within one handler's expanded list. See [ADR 0018](adr/0018-classify-errors-with-exception-families.md).
+
 ### Retry repeats the whole protected body
 
 ```javascript

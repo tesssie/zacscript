@@ -42,9 +42,10 @@ type parser struct {
 	// only if the whole input compiles.
 	pendingConstants map[string]Value
 	// Global names this input defines with var, fun or class.
-	definedGlobals map[string]bool
-	exceptions     map[string]bool
-	globalUses     map[string]bool
+	definedGlobals  map[string]bool
+	exceptions      map[string]bool
+	pendingFamilies map[string][]int
+	globalUses      map[string]bool
 	// exprType is the type of the expression compiled last (ADR 0011).
 	exprType staticType
 	// expected is the type of the place the next expression is stored in.
@@ -196,6 +197,15 @@ func (p *parser) finish(opcode byte) bool {
 	for name, value := range p.pendingConstants {
 		p.vm.constants[name] = value
 	}
+	for name, filters := range p.pendingFamilies {
+		if p.vm.families == nil {
+			p.vm.families = make(map[string][]int)
+		}
+		p.vm.families[name] = filters
+	}
+	for name := range p.globalUses {
+		p.vm.globals.bindings[p.vm.globals.ids[name]].referenced = true
+	}
 	for name, typ := range p.pendingGlobalTypes {
 		if p.mixedGlobals[name] {
 			typ = staticType{}
@@ -341,6 +351,9 @@ func (p *parser) typeAnnotation() staticType {
 		if kind, ok := builtinTypes[p.previous.Lexeme]; ok {
 			typ.kind = kind
 		} else {
+			if p.family(p.previous.Lexeme) != nil {
+				p.ruleError(p.previous, "An exception family is not a type.")
+			}
 			typ = staticType{kind: typeInstance, name: p.previous.Lexeme}
 		}
 	default:
@@ -525,6 +538,9 @@ func (p *parser) constDeclaration() {
 // constant. Code compiled earlier refers to a global binding by ID, and a
 // constant has none, so a name any earlier code used is off limits.
 func (p *parser) globalConstantConflict(name string) string {
+	if p.family(name) != nil {
+		return "Cannot redeclare exception family '" + name + "'."
+	}
 	if p.exceptionName(name) {
 		return "Cannot redeclare exception '" + name + "'."
 	}
@@ -687,6 +703,10 @@ func (p *parser) classDeclaration(exception bool) {
 	}
 	name := p.previous
 	if exception {
+		if name.Lexeme == "family" && p.current.Type == TokenIdentifier {
+			p.familyDeclaration()
+			return
+		}
 		if p.scopeDepth != 0 {
 			p.errorAt(name, "Declare exceptions at top level.")
 			return
@@ -939,7 +959,7 @@ func (p *parser) statement() {
 		return
 	case TokenIgnore:
 		p.advance()
-		p.ruleError(p.previous, "EH005: Use 'ignore;' alone in a named rescue.")
+		p.ruleError(p.previous, "EH005: Use 'ignore;' alone in a rescue naming concrete exceptions.")
 		p.consume(TokenSemicolon, "Expect ';' after 'ignore'.")
 		return
 	case TokenReturn:
@@ -1503,6 +1523,9 @@ func (p *parser) resolveLocal(name Token) int {
 }
 
 func (p *parser) emitGlobal(opcode byte, name Token) {
+	if p.family(name.Lexeme) != nil {
+		p.ruleError(name, "Exception family '"+name.Lexeme+"' can only be used as a rescue filter.")
+	}
 	if opcode != OpGetGlobal && p.exceptionName(name.Lexeme) {
 		p.ruleError(name, "Cannot rebind exception '"+name.Lexeme+"'.")
 	}

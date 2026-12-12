@@ -29,6 +29,7 @@ type VM struct {
 	strings        Table
 	globals        globalTable
 	constants      map[string]Value // Global constants; the compiler inlines them, so no instruction reads them.
+	families       map[string][]int // Rescue filters available to later REPL compilations.
 	handlers       []errorHandler
 	frames         []callFrame
 	compiling      *Chunk
@@ -65,10 +66,11 @@ type callFrame struct {
 }
 
 type globalBinding struct {
-	exception bool
-	name      string
-	value     Value
-	defined   bool
+	referenced bool // Successful compilation, unlike interning during a failed submission.
+	exception  bool
+	name       string
+	value      Value
+	defined    bool
 	// The compiler's type for the name. A fixed type is also checked on
 	// every store, so code compiled earlier cannot change it.
 	static staticType
@@ -106,6 +108,11 @@ func (g *globalTable) intern(name string) (int, bool) {
 	}
 	name = strings.Clone(name)
 	g.ids[name] = id
+	g.bindings = append(g.bindings, initialBinding(name))
+	return id, true
+}
+
+func initialBinding(name string) globalBinding {
 	binding := globalBinding{name: name}
 	// Bind field helpers lazily so existing global IDs stay unchanged. Like
 	// ordinary globals, these names can be redeclared or shadowed by locals.
@@ -141,8 +148,7 @@ func (g *globalTable) intern(name string) (int, bool) {
 			binding.static = staticType{kind: typeClass, name: name}
 		}
 	}
-	g.bindings = append(g.bindings, binding)
-	return id, true
+	return binding
 }
 
 // Interpret compiles and executes a script or a standalone expression.
@@ -163,7 +169,19 @@ func (vm *VM) interpretSource(source string, lint *globalLint) InterpretResult {
 	if lint != nil {
 		lint.warn(os.Stderr, &vm.globals)
 	}
-	return vm.interpretChunk(&chunk, true)
+	result := vm.interpretChunk(&chunk, true)
+	if result != InterpretOK {
+		// Execution may have stopped before defining a family's exception classes.
+		for name, members := range vm.families {
+			for _, id := range members {
+				if !vm.globals.bindings[id].exception {
+					delete(vm.families, name)
+					break
+				}
+			}
+		}
+	}
+	return result
 }
 
 // InterpretChunk executes a non-nil chunk, starting at its first byte.

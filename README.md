@@ -14,6 +14,8 @@ Try the [withdrawal and undo examples](testdata/contracts.zac) with `go run . -d
 
 Use `rescue KeyError (err)` to handle a missing key without hiding invalid arithmetic. `raise;` preserves the original trace, `retry(2);` allows two more attempts and `ignore;` explicitly accepts a named failure. Empty rescues are now compile errors. See the [migration rules and examples](docs/language-specification.md#handle-only-the-failures-you-understand).
 
+Use `exception family LookupFailure { KeyError, IndexError }` to share a list of rescue filters across functions. `rescue LookupFailure (err)` receives the original exception. See [exception families](docs/language-specification.md#exception-families).
+
 ```sh
 go run . -check -lint testdata/exceptions.zac  # compile without running
 go run . testdata/exceptions.zac               # run the receipt example

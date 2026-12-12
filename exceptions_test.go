@@ -152,16 +152,21 @@ begin { fetch(); } rescue (err) { raise Failed("import failed", err); }`, 70)
 	t.Run("doc tests load exception declarations without running script", func(t *testing.T) {
 		out, stderr := run(t, `exception Offline;
 exception Missing { init(key) { this.key=key; } }
+exception family LookupFailure { Offline, Missing }
 fun lookup() { begin { raise Offline("down"); } rescue Offline (e) { return e.message; } }
 raise Offline("must not run");
 /// assert lookup()=="down";
-/// assert Missing("book").key=="book";`, 0, "-test")
-		if out != "2 passed.\n" || stderr != "" {
+/// assert Missing("book").key=="book";
+/// begin { raise Missing("book"); } rescue LookupFailure (e) { assert e.key=="book"; }`, 0, "-test")
+		if out != "3 passed.\n" || stderr != "" {
 			t.Fatalf("stdout=%q stderr=%q", out, stderr)
 		}
 	})
 
 	for _, test := range []struct{ name, source, code string }{
+		{"family covers specific", `exception family Lookup { KeyError, IndexError } begin {} rescue Lookup { print 1; } rescue KeyError { print 2; }`, "rescue Lookup"},
+		{"ignore mixed family", `exception family Lookup { KeyError } begin {} rescue TypeError, Lookup { ignore; }`, "EH005"},
+		{"unrelated rethrow", `exception family Lookup { KeyError, IndexError } begin {} rescue TypeError { raise; } rescue Lookup { print 1; }`, "EH004"},
 		{"empty", `begin {} rescue {}`, "EH001"},
 		{"comment only", `begin {} rescue KeyError { /* intentional */ }`, "EH001"},
 		{"bare rethrow", `begin {} rescue KeyError { /* unchanged */ raise; }`, "EH004"},
@@ -206,8 +211,84 @@ print fallback()+worker()+bounded()+named()+log();`
 	})
 }
 
+func TestExceptionFamilies(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		for _, source := range []string{
+			`exception Lost; exception Offline; exception Other;
+			 exception family Delivery { Lost, Offline }
+			 exception family Outage { Offline, TypeError }
+			 var family="Smith"; class Person { init(family) { this.family=family; } }
+			 assert Person(family).family=="Smith";`,
+			`fun classify(e) {
+			    begin { raise e; }
+			    rescue Delivery (err) { assert err==e; return err.kind; }
+			    rescue Outage { return "other outage"; }
+			    rescue Other { return "unrelated"; }
+			 }
+			 assert classify(Lost("a"))=="Lost";
+			 assert classify(Offline("b"))=="Offline";
+			 assert classify(TypeError("c"))=="other outage";
+			 assert classify(Other("d"))=="unrelated";`,
+			`fun send(e) {
+			    begin { raise e; }
+			    rescue Lost { raise; }
+			    rescue Delivery { return false; }
+			 }
+			 assert !send(Offline("down"));
+			 var cause=KeyError("key"); var original=Lost("lost", cause); var caught=false;
+			 begin { send(original); } rescue Delivery (e) {
+			    caught=e==original and e.cause==cause and e.function=="send";
+			 }
+			 assert caught;`,
+		} {
+			if got := vm.Interpret(source); got != InterpretOK {
+				t.Fatalf("Interpret = %v for %s", got, source)
+			}
+		}
+	})
+}
+
+func TestExceptionFamilySubmissions(t *testing.T) {
+	var vm VM
+	for _, tc := range []struct {
+		source string
+		want   InterpretResult
+	}{
+		{`begin {} rescue F { print 1; }`, InterpretCompileError},
+		{`exception family F { KeyError } print ;`, InterpretCompileError},
+		{`exception family F { IndexError }`, InterpretOK},
+		{`begin { pop([]); } rescue F (err) { assert err.kind=="IndexError"; }`, InterpretOK},
+		{`fun prior() { return Later; }`, InterpretOK},
+		{`exception family Later { KeyError }`, InterpretCompileError},
+		{`raise KeyError("stop"); exception Missing; exception family G { Missing }`, InterpretRuntimeError},
+		{`begin {} rescue G { print 1; }`, InterpretCompileError},
+		{`exception family G { KeyError }`, InterpretOK},
+		{`exception family; begin { raise family("ok"); } rescue family { ignore; }`, InterpretOK},
+	} {
+		if got := vm.Interpret(tc.source); got != tc.want {
+			t.Fatalf("Interpret = %v, want %v for %s", got, tc.want, tc.source)
+		}
+	}
+}
+
 func TestExceptionValidation(t *testing.T) {
 	for _, source := range []string{
+		`exception family F {}`,
+		`exception family F { Unknown }`,
+		`class C {} exception family F { C }`,
+		`exception family F { KeyError, KeyError }`,
+		`exception family F { KeyError } exception family F { IndexError }`,
+		`exception family F { KeyError } exception family G { F }`,
+		`{ exception family F { KeyError } }`,
+		`const F=1; exception family F { KeyError }`,
+		`exception family F { KeyError } var F=1;`,
+		`exception family F { KeyError } raise F("bad");`,
+		`exception family F { KeyError } print F;`,
+		`exception family F { KeyError } fun f(x: F) {}`,
+		`exception family F { KeyError } begin {} rescue F, KeyError { print 1; }`,
+		`exception family F { KeyError, IndexError } begin {} rescue KeyError { ignore; } rescue F { ignore; }`,
+		`exception family F { KeyError } begin {} rescue KeyError { raise; } rescue { print 1; } rescue F { print 2; }`,
 		`begin {} rescue KeyErro { ignore; }`,
 		`begin {} rescue Late { ignore; } exception Late;`,
 		`class Normal {} begin {} rescue Normal { ignore; }`,

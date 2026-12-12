@@ -1,5 +1,6 @@
 exception DeliveryTimeout;
 exception ReceiptFailed;
+exception family DeliveryFailure { DeliveryTimeout, ReceiptFailed }
 
 // Retry delivery, never the charge. Simulate an outage for a few attempts.
 fun deliverReceipt(failures) {
@@ -29,9 +30,19 @@ fun failureKind() {
     }
 }
 
+fun deliveryStatus(send) {
+    begin {
+        return send(3);
+    } rescue DeliveryFailure (err) {
+        return err.kind;
+    }
+}
+
 /// assert sendReceipt(0) == 1;
 /// assert sendReceipt(2) == 3;
 /// assert failureKind() == "DeliveryTimeout";
+/// assert deliveryStatus(deliverReceipt) == "DeliveryTimeout";
+/// assert deliveryStatus(sendReceipt) == "ReceiptFailed";
 
 print sendReceipt(2);
 begin {

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 type rescueClause struct {
@@ -20,6 +21,84 @@ func (p *parser) exceptionName(name string) bool {
 	}
 	binding := p.vm.globals.bindings[id]
 	return binding.exception
+}
+
+func (p *parser) family(name string) []int {
+	if members := p.pendingFamilies[name]; members != nil {
+		return members
+	}
+	return p.vm.families[name]
+}
+
+func (p *parser) familyDeclaration() {
+	p.advance()
+	name := p.previous
+	if p.scopeDepth != 0 {
+		p.ruleError(name, "Declare exception families at top level.")
+	}
+	// A family has no global value slot, even when a declaration fails.
+	id, interned := p.vm.globals.ids[name.Lexeme]
+	used := p.globalUses[name.Lexeme] || initialBinding(name.Lexeme).defined
+	if interned {
+		binding := p.vm.globals.bindings[id]
+		used = used || binding.defined || binding.referenced
+	}
+	if _, constant := p.globalConstant(name.Lexeme); constant || used || p.family(name.Lexeme) != nil {
+		p.ruleError(name, "Declare the exception family before use and only once, with an unused name.")
+	}
+	p.consume(TokenLeftBrace, "Expect '{' before exception family members.")
+	members, _ := p.exceptionFilters(false)
+	p.consume(TokenRightBrace, "Expect '}' after exception family members.")
+	if p.hadError {
+		return
+	}
+	if p.pendingFamilies == nil {
+		p.pendingFamilies = make(map[string][]int)
+	}
+	p.pendingFamilies[strings.Clone(name.Lexeme)] = members
+}
+
+// Keep the source name of each expanded ID for overlap diagnostics.
+func (p *parser) exceptionFilters(allowFamilies bool) ([]int, map[int]Token) {
+	var filters []int
+	seen := make(map[int]Token)
+	for {
+		p.consume(TokenIdentifier, "Expect an exception name.")
+		if p.panicMode {
+			return nil, nil
+		}
+		name := p.previous
+		members := p.family(name.Lexeme)
+		_, constant := p.resolveConstant(name)
+		switch {
+		case constant || p.resolveLocal(name) >= 0:
+			p.ruleError(name, "Expected a declared exception class or family.")
+		case members != nil:
+			if !allowFamilies {
+				p.ruleError(name, "An exception family cannot contain another family.")
+			}
+		case p.exceptionName(name.Lexeme):
+			id, ok := p.vm.globals.intern(name.Lexeme)
+			if !ok {
+				p.errorAt(name, "Too many global names.")
+				return nil, nil
+			}
+			members = []int{id}
+		default:
+			p.ruleError(name, "Expected a declared exception class.")
+		}
+		for _, id := range members {
+			if _, duplicate := seen[id]; duplicate {
+				p.ruleError(name, "Duplicate exception filter '"+p.vm.globals.bindings[id].name+"'.")
+				continue
+			}
+			seen[id] = name
+			filters = append(filters, id)
+		}
+		if !p.match(TokenComma) {
+			return filters, seen
+		}
+	}
 }
 
 func (p *parser) beginStatement() {
@@ -52,7 +131,8 @@ func (p *parser) beginStatement() {
 	outer := p.rescue
 	p.rescue = &target
 	defer func() { p.rescue = outer }()
-	seen := make(map[string]bool)
+	covered := make(map[int]Token)
+	rethrows := make(map[int]int)
 	var exits []int
 	var redundant []Token
 	catchAll := false
@@ -63,32 +143,28 @@ func (p *parser) beginStatement() {
 		}
 		exits = append(exits, p.emitJump(OpJump, handler.Line))
 		clause := rescueClause{target: len(p.chunk.Code)}
-		if p.current.Type == TokenIdentifier {
-			for {
-				p.consume(TokenIdentifier, "Expect exception name.")
-				if p.panicMode {
-					return
-				}
-				name := p.previous
-				if _, constant := p.resolveConstant(name); constant || !p.exceptionName(name.Lexeme) || p.resolveLocal(name) >= 0 {
-					p.ruleError(name, "Expected a declared exception class.")
-				}
-				if seen[name.Lexeme] {
+		catchAll = p.current.Type != TokenIdentifier
+		var sources map[int]Token
+		var hasFamily bool
+		if !catchAll {
+			first := p.current
+			var expanded []int
+			expanded, sources = p.exceptionFilters(true)
+			for _, id := range expanded {
+				name := sources[id]
+				hasFamily = hasFamily || p.family(name.Lexeme) != nil
+				if prior, ok := covered[id]; !ok {
+					covered[id] = name
+					clause.filters = append(clause.filters, id)
+				} else if prior.Lexeme == name.Lexeme && p.family(name.Lexeme) == nil {
 					p.ruleError(name, "Duplicate exception filter.")
 				}
-				seen[name.Lexeme] = true
-				id, ok := p.vm.globals.intern(name.Lexeme)
-				if !ok {
-					p.errorAt(name, "Too many global names.")
-					return
-				}
-				clause.filters = append(clause.filters, id)
-				if !p.match(TokenComma) {
-					break
-				}
+			}
+			if len(expanded) > 0 && len(clause.filters) == 0 && !p.hadError {
+				prior := covered[expanded[0]]
+				p.ruleError(first, fmt.Sprintf("Unreachable rescue. Earlier handlers already cover every exception, including rescue %s on line %d.", prior.Lexeme, prior.Line))
 			}
 		}
-		catchAll = len(clause.filters) == 0
 		p.chunk.rescues[index] = append(p.chunk.rescues[index], clause)
 		var binding Token
 		if p.match(TokenLeftParen) {
@@ -100,11 +176,22 @@ func (p *parser) beginStatement() {
 		if p.panicMode {
 			return
 		}
-		if p.rescueBody(handler, binding, catchAll) {
+		if p.rescueBody(handler, binding, catchAll, hasFamily) {
+			for _, id := range clause.filters {
+				rethrows[id] = len(redundant)
+			}
 			redundant = append(redundant, handler)
 		} else if catchAll {
 			// A real fallback gives every preceding rethrow a purpose.
 			redundant = nil
+			clear(rethrows)
+		} else {
+			// Removing an earlier rethrow would let this family catch its members.
+			for id := range sources {
+				if i, ok := rethrows[id]; ok {
+					redundant[i] = Token{}
+				}
+			}
 		}
 		if !p.match(TokenRescue) {
 			break
@@ -121,12 +208,15 @@ func (p *parser) beginStatement() {
 		p.ruleError(redundant[0], "EH004: All handlers rethrow unchanged. Remove 'begin' and its handlers; keep the braces to preserve scope.")
 	} else {
 		for _, handler := range redundant {
+			if handler.Type != TokenRescue {
+				continue
+			}
 			p.ruleError(handler, "EH004: This failure already propagates unchanged. Remove this rescue clause.")
 		}
 	}
 }
 
-func (p *parser) rescueBody(handler, binding Token, catchAll bool) bool {
+func (p *parser) rescueBody(handler, binding Token, catchAll, hasFamily bool) bool {
 	// Bare raise and exhausted retry need the original even if the binding changes.
 	p.scopeDepth++
 	defer p.endScope(len(p.locals))
@@ -138,7 +228,7 @@ func (p *parser) rescueBody(handler, binding Token, catchAll bool) bool {
 	if p.current.Type == TokenRightBrace {
 		p.ruleError(handler, "EH001: Empty rescue. Recover, propagate, or explicitly ignore a named exception.")
 	}
-	if !catchAll && p.match(TokenIgnore) {
+	if !catchAll && !hasFamily && p.match(TokenIgnore) {
 		ignore := p.previous
 		p.consume(TokenSemicolon, "Expect ';' after 'ignore'.")
 		if p.current.Type != TokenRightBrace {
