@@ -42,7 +42,7 @@ func (p *parser) contractSection() {
 	// adding even unused constants or hidden slots to the compiled function.
 	body, locals := p.chunk, p.locals
 	if !p.vm.Contracts {
-		p.chunk = &Chunk{}
+		p.chunk = &Chunk{source: body.source}
 		defer func() { p.chunk, p.locals, p.contracts = body, locals, nil }()
 	}
 	for p.startsContract() && !p.panicMode {
@@ -76,7 +76,9 @@ func (p *parser) contractSection() {
 			text := strings.TrimSpace(p.scanner.Source[start:p.scanner.Start])
 			p.chunk.Constants.Values[index] = p.vm.intern(text, true)
 		}
+		clause := sourceSpan{keyword.start, p.previous.end}
 		p.consume(TokenSemicolon, "Expect ';' after contract condition.")
+		p.chunk.span = clause
 		p.chunk.Write(OpCheckContract, keyword.Line)
 		if post {
 			p.contracts.swap(p.chunk)
@@ -103,9 +105,11 @@ func (p *parser) contractVariable(name Token) bool {
 		// Emit the operand at entry, even if its use at exit short-circuits.
 		p.clause = "old"
 		p.contracts.swap(p.chunk)
+		p.chunk.span = name.sourceSpan
 		p.chunk.writeLongInstruction(OpContract, p.contracts.diagnostic, name.Line)
 		p.parsePrecedence(precAssignment)
 		p.consume(TokenRightParen, "Expect ')' after old expression.")
+		p.chunk.span = sourceSpan{name.start, p.previous.end}
 		p.chunk.Write(OpEndCapture, name.Line)
 		p.contracts.swap(p.chunk)
 		p.clause = "ensure"
@@ -135,9 +139,10 @@ func (p *parser) contractVariable(name Token) bool {
 		p.contractQueries = make(map[string]Token)
 	}
 	p.contractQueries[name.Lexeme] = name
+	p.chunk.span = name.sourceSpan
 	p.emitValue(query.value, name.Line)
 	p.exprType = query.static
-	p.call()
+	p.call(name.start)
 	return true
 }
 

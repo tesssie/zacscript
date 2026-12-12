@@ -19,6 +19,7 @@ func (p *parser) useStatement() {
 		return
 	}
 	clear(p.knownClasses) // Both lifecycle methods can change global bindings.
+	p.chunk.span = keyword.sourceSpan
 	p.chunk.Write(OpEnterUse, keyword.Line)
 	p.chunk.Write(OpRegisterUse, keyword.Line)
 	p.scopeDepth++
@@ -32,6 +33,7 @@ func (p *parser) useStatement() {
 	}
 	p.exits = append(p.exits, OpExitUse)
 	p.blockContents()
+	p.chunk.span = keyword.sourceSpan
 	p.emitExits(len(p.exits)-1, p.previous.Line)
 	p.exits = p.exits[:len(p.exits)-1]
 	p.endScope(base)

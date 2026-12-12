@@ -135,12 +135,75 @@ begin { outer(); } rescue (e) { print e.stack[0]; print e.stack[1]; }`, 0)
 			t.Fatalf("stdout=%q stderr=%q", out, stderr)
 		}
 	})
+	t.Run("multiline compile error points to opening quote", func(t *testing.T) {
+		_, stderr := run(t, "var a = \"abc\n", 65)
+		if stderr != "[line 1] Error: Unterminated string.\n  --> "+script+":1:9\n" {
+			t.Fatal(stderr)
+		}
+	})
+	t.Run("multiline lookup preserves legacy lines and provides precise frames", func(t *testing.T) {
+		out, stderr := run(t, `fun f() {
+ return HashMap()[
+  "foo"
+ ];
+}
+begin { f(); } rescue (e) {
+  print e.line; print e.stack[0]; print e.frames[0].line; print e.frames[0].column;
+}`, 0)
+		if out != "4\n[line 4] in f()\n2\n9\n" || stderr != "" {
+			t.Fatalf("stdout=%q stderr=%q", out, stderr)
+		}
+	})
 	t.Run("unhandled cause chain reported once", func(t *testing.T) {
 		out, stderr := run(t, `exception Failed;
 fun fetch() { missing; }
 begin { fetch(); } rescue (err) { raise Failed("import failed", err); }`, 70)
-		if out != "" || strings.Count(stderr, "Runtime error:") != 1 || strings.Count(stderr, "import failed") != 1 || strings.Count(stderr, "Undefined variable 'missing'.") != 1 || !strings.Contains(stderr, "fetch") {
+		want := "Failed: import failed\n  --> " + script + ":3:35\nCaused by:\n" +
+			"NameError: Undefined variable 'missing'.\n  --> " + script + ":2:15\nStack trace:\n" +
+			"  fetch()  " + script + ":2:15\n  script  " + script + ":3:9\n"
+		if out != "" || stderr != want {
+			t.Fatalf("stdout=%q stderr=%q, want stderr=%q", out, stderr, want)
+		}
+	})
+	t.Run("automatic cause and fatal cleanup remain visible", func(t *testing.T) {
+		const source = `class Tx {
+  acquire() {}
+  release(e) { require false; }
+}
+begin {
+  begin { raise KeyError("order"); }
+  rescue KeyError { use Tx() { raise NameError("log"); } }
+} rescue NameError (e) { print e.cause.message; }`
+		out, stderr := run(t, source, 70, "-contracts")
+		if out != "" || !strings.HasPrefix(stderr, "NameError: log\n") ||
+			!strings.Contains(stderr, "While handling:\nKeyError: order\n") ||
+			!strings.Contains(stderr, "Cleanup also failed:\nContractViolation:") ||
+			strings.Count(stderr, "KeyError: order") != 1 {
 			t.Fatalf("stdout=%q stderr=%q", out, stderr)
+		}
+		out, stderr = run(t, source, 0, "-contracts=false")
+		if out != "order\n" || stderr != "" {
+			t.Fatalf("stdout=%q stderr=%q", out, stderr)
+		}
+	})
+	t.Run("bare rethrow keeps the failing lookup and original call site", func(t *testing.T) {
+		const source = `fun price(m) {
+  return m[1] + m[2];
+}
+var m = HashMap(); m[1] = 10;
+begin { price(m); } rescue KeyError (e) { print e.kind; raise; }`
+		for _, debug := range []bool{false, true} {
+			var flags []string
+			want := "KeyError: Undefined map key.\n  --> " + script + ":2:17\n"
+			if debug {
+				flags = append(flags, "-debug")
+				want += "  2 |   return m[1] + m[2];\n    |                 ^^^^\n"
+			}
+			want += "Stack trace:\n  price()  " + script + ":2:17\n  script  " + script + ":5:9\n"
+			out, stderr := run(t, source, 70, flags...)
+			if out != "KeyError\n" || stderr != want {
+				t.Errorf("debug=%v stdout=%q stderr=%q, want stderr=%q", debug, out, stderr, want)
+			}
 		}
 	})
 	t.Run("trace executes recovery", func(t *testing.T) {
@@ -182,6 +245,7 @@ raise Offline("must not run");
 		t.Run(test.name, func(t *testing.T) {
 			for _, flags := range [][]string{{}, {"-lint", "-contracts"}, {"-check", "-lint", "-contracts=false"}} {
 				out, stderr := run(t, "print 42;\n"+test.source, 65, flags...)
+				checkCompileLocations(t, stderr, script)
 				if out != "" || !strings.Contains(stderr, "[line 2] Error") || strings.Count(stderr, test.code) != 1 || strings.Contains(stderr, "Warning:") {
 					t.Errorf("flags=%v want one %s; got stdout=%q stderr=%q", flags, test.code, out, stderr)
 				}

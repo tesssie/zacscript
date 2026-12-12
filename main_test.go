@@ -7,11 +7,42 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Keep multi-error compiler snapshots readable, but check that each error
+// is immediately followed by its own location, on the reported line.
+func checkCompileLocations(t *testing.T, stderr, path string) string {
+	t.Helper()
+	if !strings.Contains(stderr, "] Error") {
+		return stderr
+	}
+	source := regexp.QuoteMeta(path)
+	if path == "" {
+		source = `<repl:[1-9][0-9]*>`
+	}
+	location := regexp.MustCompile(`^  --> ` + source + `:([1-9][0-9]*):[1-9][0-9]*$`)
+	lines := strings.Split(stderr, "\n")
+	var result []string
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		result = append(result, line)
+		if strings.HasPrefix(line, "[line ") && strings.Contains(line, "] Error") {
+			i++
+			if i >= len(lines) {
+				t.Fatalf("missing location after %q", line)
+			}
+			match := location.FindStringSubmatch(lines[i])
+			if match == nil || !strings.HasPrefix(line, "[line "+match[1]+"] Error") {
+				t.Fatalf("bad location after %q: %q", line, lines[i])
+			}
+		}
+	}
+	return strings.Join(result, "\n")
+}
 
 func TestDelegationCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -124,7 +155,7 @@ func TestDelegationCLI(t *testing.T) {
 		`, "early call\nescaped\n47\nunset at return\ndirect init checks\nsaved init checks\n53\n", "", 0},
 		{"field reads are not promoted", engine + car + `var c=Car(Engine(3)); print c.speed;`, "", "forwards only methods to engine", 70},
 		{"wrong type diagnostic", engine + car + `var c=Car(Engine(3)); c.engine=1;`, "", "Error at 'engine': Field 'engine' expects Engine, got num.", 65},
-		{"wrong type diagnostic while running", engine + car + `var c=Car(Engine(3)); var m=HashMap(); m["v"]=1; c.engine=m["v"];`, "", "Runtime error: Field 'engine' expects Engine, got num.", 70},
+		{"wrong type diagnostic while running", engine + car + `var c=Car(Engine(3)); var m=HashMap(); m["v"]=1; c.engine=m["v"];`, "", "TypeError: Field 'engine' expects Engine, got num.", 70},
 		{"missing method diagnostic", engine + car + `Car(Engine(3)).fly();`, "", "Engine has no method fly.", 70},
 		{"missing listed method", engine + `class Car { delegate engine: Engine (fly); init(e) { this.engine=e; } }`, "", "Engine has no method fly.", 65},
 		{"dynamic missing listed method", engine + `var Type=Engine; class Car { delegate engine: Type (fly); init(e) { this.engine=e; } }`, "", "Type has no method fly.", 70},
@@ -170,10 +201,12 @@ func TestDelegationCLI(t *testing.T) {
 			var out, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &stderr
 			cmd.Run()
+			diagnostics := checkCompileLocations(t, stderr.String(), script)
 			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != test.status || out.String() != test.output ||
-				(test.errorPart == "" && stderr.Len() != 0) || !strings.Contains(stderr.String(), test.errorPart) ||
+				(test.errorPart == "" && stderr.Len() != 0) || !strings.Contains(diagnostics, test.errorPart) ||
+				(test.status == 70 && !strings.Contains(diagnostics, "\n  --> "+script+":")) ||
 				// Each compile-error case has one mistake, so follow-on errors mean the parser lost its place.
-				(test.status == 65 && strings.Count(stderr.String(), "\n") != 1) {
+				(test.status == 65 && strings.Count(diagnostics, "\n") != 1) {
 				t.Fatalf("want exit=%d stdout=%q error=%q; got state=%v stdout=%q stderr=%q", test.status, test.output, test.errorPart, cmd.ProcessState, out.String(), stderr.String())
 			}
 		})
@@ -501,19 +534,23 @@ xs[-1];
 		{"negation type error", nil, "-nil\n", 0, "> > \n", "[line 1] Error at '-': Operand must be a number.\n"},
 		{"comparison type error", nil, "false < 1\n", 0, "> > \n", "[line 1] Error at '<': Operands must be numbers.\n"},
 		{"operator type errors on unknown values happen while running", nil, "var m = HashMap(); m[\"t\"] = true; m[\"s\"] = \"hi\";\nm[\"t\"] + 1\n-m[\"t\"]\nm[\"t\"] < 1\nm[\"s\"] - 1\n", 0, "> > > > > > \n", "" +
-			"[line 1] Runtime error: Operands must be two numbers or two strings.\nRuntime error while executing source.\n" +
-			"[line 1] Runtime error: Operand must be a number.\nRuntime error while executing source.\n" +
-			"[line 1] Runtime error: Operands must be numbers.\nRuntime error while executing source.\n" +
-			"[line 1] Runtime error: Operands must be numbers.\n"},
+			"TypeError: Operands must be two numbers or two strings.\n  --> <repl:2>:1:8\n" +
+			"TypeError: Operand must be a number.\n  --> <repl:3>:1:1\n" +
+			"TypeError: Operands must be numbers.\n  --> <repl:4>:1:8\n" +
+			"TypeError: Operands must be numbers.\n  --> <repl:5>:1:8\n"},
 		{"inequality uses a single instruction", []string{"-trace"}, "2 != 3\n", 0, "> " + notEqualTrace + "> \n", ""},
 		{"strings and concatenation", nil, "\"hi\" + \"!\"\n\"\" + \"café\"\n", 0, "> hi!\n> café\n> \n", ""},
 		{"functions in scripts", []string{functions}, "", 0, "55\ntrue\n", ""},
-		{"function errors include the call stack", []string{functionError}, "", 70, "", "[line 3] Runtime error: Undefined variable 'missing'.\n[line 3] in inner()\n[line 1] in outer()\n[line 5] in script\n"},
+		{"function errors include the call stack", []string{functionError}, "", 70, "", fmt.Sprintf(
+			"NameError: Undefined variable 'missing'.\n  --> %[1]s:3:10\nStack trace:\n"+
+				"  inner()  %[1]s:3:10\n  outer()  %[1]s:1:15\n  script  %[1]s:5:1\n", functionError)},
+		{"REPL call retains the defining submission", nil, "fun lookup(m) { return m[1]; }\nlookup(HashMap())\n", 0, "> > > \n",
+			"KeyError: Undefined map key.\n  --> <repl:1>:1:24\nStack trace:\n  lookup()  <repl:1>:1:24\n  script  <repl:2>:1:1\n"},
 		{"top-level return fails compilation", []string{invalidReturn}, "", 65, "", "Error at 'return': Cannot return from top-level code."},
 		{"functions return values without printing them implicitly", nil, "fun subtract(a, b) { var result = a - b; return result; } print 100 + subtract(9, 2) * 3; print subtract; var alias = subtract; print alias(3, 10); subtract(1, 2);\n", 0, "> 121\n<fn subtract>\n-7\n> \n", ""},
 		{"bare and implicit returns produce nil", nil, "fun bare() { return; print 99; } fun empty() {} print bare(); print empty();\n", 0, "> nil\nnil\n> \n", ""},
 		{"functions persist across REPL submissions and survive errors", nil, "fun double(n) { return n * 2; }\ndouble(4)\ndouble()\ndouble(5)\n", 0, "> > 8\n> > 10\n> \n", "[line 1] Error at ')': Expected 1 arguments but got 0."},
-		{"calls through flexible variables check arity while running", nil, "fun double(n) { return n * 2; } var f; f = double;\nf()\n", 0, "> > > \n", "Runtime error: Expected 1 arguments but got 0."},
+		{"calls through flexible variables check arity while running", nil, "fun double(n) { return n * 2; } var f; f = double;\nf()\n", 0, "> > > \n", "TypeError: Expected 1 arguments but got 0."},
 		{"mutual recursion and separate call-local storage", nil, "fun even(n) { if (n == 0) return true; return odd(n - 1); } fun odd(n) { if (n == 0) return false; return even(n - 1); } print even(7); fun pair(a, b) { return a * 10 + b; } fun first() { var a = pair(2, 3); var b = pair(4, 5); return a * 100 + b; } print first();\n", 0, "> false\n2345\n> \n", ""},
 		{"first-class functions in returns, arguments and fields", nil, "fun make() { fun inner(x) { return x + 1; } return inner; } fun apply(f, x) { return f(x); } print make()(4); class Box {} var b = Box(); b.fn = make(); print apply(b.fn, 8); print b.fn == b.fn; print b.fn == make;\n", 0, "> 5\n9\ntrue\nfalse\n> \n", ""},
 		{"function arguments evaluate left to right before arity checks", nil, "var n = 0; fun pair(a, b) { return a * 10 + b; } print pair(n = n + 1, n = n + 1); var p; p = pair; begin { p(n = 7); } rescue { print n; }\n", 0, "> 12\n7\n> \n", ""},
@@ -521,7 +558,7 @@ xs[-1];
 		{"rescue unwinds failed callees and preserves caller locals", nil, "fun fail() { return missing; } fun outer() { var kept = 7; begin { fail(); } rescue { return kept; } } print outer(); begin { fail(); } rescue { print 8; } print outer();\n", 0, "> 7\n8\n7\n> \n", ""},
 		{"retry reinstalls handlers across function calls", nil, "var attempts = 0; fun work() { attempts = attempts + 1; if (attempts < 3) return missing; return 9; } fun wrapper() { begin { return work(); } rescue { retry; } } print wrapper(); print attempts;\n", 0, "> 9\n3\n> \n", ""},
 		{"recursive overflow is recoverable", nil, "fun recurse() { recurse(); } begin { recurse(); } rescue { print \"caught\"; } print 4;\n", 0, "> caught\n4\n> \n", ""},
-		{"unhandled recursive overflow survives in the REPL", nil, "fun recurse() { recurse(); } recurse();\nprint 4;\n", 0, "> > 4\n> \n", "Runtime error: Stack overflow."},
+		{"unhandled recursive overflow survives in the REPL", nil, "fun recurse() { recurse(); } recurse();\nprint 4;\n", 0, "> > 4\n> \n", "StackOverflowError: Stack overflow."},
 		{"function-local slots use the caller-relative base", nil, wideFunction.String(), 0, "> 2823\n> \n", ""},
 		{"255 parameters and arguments", nil, "fun maximum(" + strings.Join(parameters[:255], ",") + ") { return p0 * 1000 + p254; } print maximum(" + strings.Join(arguments[:255], ",") + ");\n", 0, "> 1255\n> \n", ""},
 		{"255 method parameters leave room for this", nil, "class Maximum { init(value) { this.value = value; } method(" + strings.Join(parameters[:255], ",") + ") { return this.value + p0 * 1000 + p254; } } var m = Maximum(8); print m.method(" + strings.Join(arguments[:255], ",") + "); var bound = m.method; print bound(" + strings.Join(arguments[:255], ",") + ");\n", 0, "> 1263\n1263\n> \n", ""},
@@ -529,7 +566,7 @@ xs[-1];
 		{"256 arguments are rejected", nil, "fun excessive() {} excessive(" + strings.Join(arguments, ",") + ");\n", 0, "> > \n", "Cannot have more than 255 arguments."},
 		{"clock is a first-class monotonic native", nil, "var now = clock; var start = now(); print now() >= start; { var clock = 7; print clock; } print clock;\n", 0, "> true\n7\n<native fn>\n> \n", ""},
 		{"clock validates arity", nil, "clock(1);\n", 0, "> > \n", "[line 1] Error at ')': Expected 0 arguments but got 1."},
-		{"built-in arity is checked while running through a flexible variable", nil, "var c; c = clock; c(1);\n", 0, "> > \n", "Runtime error: Expected 0 arguments but got 1."},
+		{"built-in arity is checked while running through a flexible variable", nil, "var c; c = clock; c(1);\n", 0, "> > \n", "TypeError: Expected 0 arguments but got 1."},
 		{"parameters and body locals share a scope", nil, "fun duplicate(a) { var a; }\n", 0, "> > \n", "Already a variable with this name in this scope."},
 		{"duplicate parameters", nil, "fun duplicate(a, a) {}\n", 0, "> > \n", "Already a variable with this name in this scope."},
 		{"nested functions cannot capture locals before closures", nil, "var captured = 99; fun outer() { var captured = 1; fun inner() { return captured; } }\n", 0, "> > \n", "Cannot capture an enclosing local variable before closures are supported."},
@@ -539,14 +576,14 @@ xs[-1];
 		{"HashMap keys, nil entries and live length", nil, `var m = HashMap(); print len(m); m["x"] = nil; print has(m, "x"); print m["x"]; print len(m); m["x"] = 7; print len(m); m[1] = 3; m["1"] = 5; m[true] = 11; m[nil] = 13; print m[1] + m["1"] + m[true] + m[nil]; m[-0] = 17; print m[0]; print delete(m, "x"); print delete(m, "x"); print len(m); m["x"] = 9; print len(m);` + "\n", 0, "> 0\ntrue\nnil\n1\n1\n32\n17\ntrue\nfalse\n5\n6\n> \n", ""},
 		{"HashMap aliases, cycles and callable entries", nil, `class Person { greet() { return "hello"; } } var m = HashMap(); var alias = m; m["self"] = m; m["child"] = HashMap(); m["child"]["n"] = 4; m["fn"] = Person().greet; print alias == m; print m == HashMap(); print m["self"] == m; print m["child"]["n"] = 8; print m["fn"](); var fn = m["fn"]; print fn(); print m;` + "\n", 0, "> true\nfalse\ntrue\n8\nhello\nhello\n<HashMap>\n> \n", ""},
 		{"HashMap missing key rescue and retry", nil, `var m = HashMap(); begin { print m["answer"]; } rescue { m["answer"] = 42; retry; } print delete(m, "answer"); print has(m, "answer");` + "\n", 0, "> 42\ntrue\nfalse\n> \n", ""},
-		{"HashMap missing key diagnostic and REPL reuse", nil, "var m = HashMap(); print m[1];\nprint len(m);\n", 0, "> > 0\n> \n", "Runtime error: Undefined map key."},
+		{"HashMap missing key diagnostic and REPL reuse", nil, "var m = HashMap(); print m[1];\nprint len(m);\n", 0, "> > 0\n> \n", "KeyError: Undefined map key."},
 		{"HashMap rejects NaN in all key operations", nil, `var m = HashMap(); var n = 0 / 0; var caught = 0; begin { m[n] = 1; } rescue { caught = caught + 1; } begin { m[n]; } rescue { caught = caught + 1; } begin { has(m, n); } rescue { caught = caught + 1; } begin { delete(m, n); } rescue { caught = caught + 1; } begin { m[n](); } rescue { caught = caught + 1; } print caught; print len(m);` + "\n", 0, "> 5\n0\n> \n", ""},
-		{"HashMap rejects object keys", nil, "var m = HashMap(); m[HashMap()] = 1;\n", 0, "> > \n", "Runtime error: Map keys must be strings, numbers, booleans, or nil."},
+		{"HashMap rejects object keys", nil, "var m = HashMap(); m[HashMap()] = 1;\n", 0, "> > \n", "TypeError: Map keys must be strings, numbers, booleans, or nil."},
 		{"HashMap constructor arity", nil, "HashMap(1);\n", 0, "> > \n", "[line 1] Error at ')': Expected 0 arguments but got 1."},
-		{"HashMap helper types", nil, "len(nil);\n", 0, "> > \n", "Runtime error: Argument to len must be a list or a HashMap."},
-		{"HashMap has helper types", nil, "has(nil, 1);\n", 0, "> > \n", "Runtime error: First argument to has must be a HashMap."},
+		{"HashMap helper types", nil, "len(nil);\n", 0, "> > \n", "TypeError: Argument to len must be a list or a HashMap."},
+		{"HashMap has helper types", nil, "has(nil, 1);\n", 0, "> > \n", "TypeError: First argument to has must be a HashMap."},
 		{"HashMap has helper arity", nil, "has(HashMap());\n", 0, "> > \n", "[line 1] Error at ')': Expected 2 arguments but got 1."},
-		{"HashMap keeps fields separate", nil, "var m = HashMap(); print m.name;\n", 0, "> > \n", "Runtime error: Only instances have properties."},
+		{"HashMap keeps fields separate", nil, "var m = HashMap(); print m.name;\n", 0, "> > \n", "TypeError: Only instances have properties."},
 		{"HashMap builtins can be aliased and shadowed", nil, `var make = HashMap; var size = len; var contains = has; { var HashMap = 7; var has = 8; var len = 9; print HashMap + has + len; } var m = make(); print size(m); print contains(m, nil);` + "\n", 0, "> 24\n0\nfalse\n> \n", ""},
 		{"classes, instances, aliasing and local class identity", nil, "class Pair {} print Pair; var p = Pair(); print p; var alias = p; alias.first = 3; p.second = 5; print p.first + p.second; print alias == p; print p == Pair(); var Original = Pair; { class Pair {} print Original == Pair; } print Original == Pair;\n", 0, "> Pair\nPair instance\n8\ntrue\nfalse\nfalse\ntrue\n> \n", ""},
 		{"property chaining, setter results and precedence", nil, "class Box {} var b = Box(); b.child = Box(); print b.first = b.second = 7; print b.first + b.second; b.child.value = 3; print -b.child.value * 2; print (b.child.value = 4) + 1;\n", 0, "> 7\n14\n-6\n5\n> \n", ""},
@@ -554,23 +591,23 @@ xs[-1];
 		{"missing properties can be rescued and retried", nil, "class Box {} var b = Box(); begin { print b.answer; } rescue { b.answer = 42; retry; } print delete(b, \"answer\"); begin { print b[\"answer\"]; } rescue { print \"missing\"; }\n", 0, "> 42\ntrue\nmissing\n> \n", ""},
 		{"calls evaluate arguments before arity failure", nil, "class Box {} var n = 0; begin { Box(n = n + 1); } rescue { print n; } print Box();\n", 0, "> 1\nBox instance\n> \n", ""},
 		{"field helpers are ordinary shadowable values", nil, "var check = hasField; { var hasField = 7; print hasField; } class Box {} var b = Box(); b.check = check; print b.check(b, \"check\"); print delete == hasField;\n", 0, "> 7\ntrue\nfalse\n> \n", ""},
-		{"class constructor arity", nil, "class Box {} Box(1);\n", 0, "> > \n", "Runtime error: Expected 0 arguments but got 1."},
+		{"class constructor arity", nil, "class Box {} Box(1);\n", 0, "> > \n", "TypeError: Expected 0 arguments but got 1."},
 		{"native helper arity", nil, "hasField(nil);\n", 0, "> > \n", "[line 1] Error at ')': Expected 2 arguments but got 1."},
-		{"noncallable value", nil, "123();\n", 0, "> > \n", "Runtime error: Can only call functions and classes."},
-		{"missing field diagnostic", nil, "class Box {} print Box().absent;\n", 0, "> > \n", "[line 1] Runtime error: Undefined property 'absent'."},
-		{"property get rejects noninstances", nil, "print 123.field;\n", 0, "> > \n", "Runtime error: Only instances have properties."},
-		{"property set rejects classes", nil, "class Box {} Box.field = 1;\n", 0, "> > \n", "Runtime error: Only instances have fields."},
-		{"dynamic fields require string names", nil, "class Box {} var b = Box(); b[1] = 2;\n", 0, "> > \n", "Runtime error: Field name must be a string."},
-		{"delete requires an instance or map", nil, "delete(nil, \"x\");\n", 0, "> > \n", "Runtime error: First argument to delete must be an instance or HashMap."},
-		{"native helpers require string names", nil, "class Box {} print hasField(Box(), 1);\n", 0, "> > \n", "Runtime error: Field name must be a string."},
+		{"noncallable value", nil, "123();\n", 0, "> > \n", "TypeError: Can only call functions and classes."},
+		{"missing field diagnostic", nil, "class Box {} print Box().absent;\n", 0, "> > \n", "PropertyError: Undefined property 'absent'.\n  --> <repl:1>:1:"},
+		{"property get rejects noninstances", nil, "print 123.field;\n", 0, "> > \n", "TypeError: Only instances have properties."},
+		{"property set rejects classes", nil, "class Box {} Box.field = 1;\n", 0, "> > \n", "TypeError: Only instances have fields."},
+		{"dynamic fields require string names", nil, "class Box {} var b = Box(); b[1] = 2;\n", 0, "> > \n", "TypeError: Field name must be a string."},
+		{"delete requires an instance or map", nil, "delete(nil, \"x\");\n", 0, "> > \n", "TypeError: First argument to delete must be an instance or HashMap."},
+		{"native helpers require string names", nil, "class Box {} print hasField(Box(), 1);\n", 0, "> > \n", "TypeError: Field name must be a string."},
 		{"property assignment respects surrounding precedence", nil, "class Box {} var b = Box(); 1 + b.field = 3;\n", 0, "> > \n", "Invalid assignment target."},
 		{"indexed assignment respects surrounding precedence", nil, "class Box {} var b = Box(); 1 + b[\"field\"] = 3;\n", 0, "> > \n", "Invalid assignment target."},
 		{"duplicate local class", nil, "{ class Box {} class Box {} }\n", 0, "> > \n", "Already a variable with this name in this scope."},
 		{"methods and initializers use the correct receiver", nil, `class Person { init(name) { this.name = name; } greet(prefix) { return prefix + this.name; } } var a = Person("Ada"); var b = Person("Bea"); var greet = a.greet; var a = nil; print b.greet("Hi "); print greet("Hello "); b.other = greet; print b.other("Dear "); print greet;` + "\n", 0, "> Hi Bea\nHello Ada\nDear Ada\n<fn greet>\n> \n", ""},
 		{"initializer bare and implicit returns preserve identity", nil, "class Box { init(value) { this.value = value; if (value == 1) return; } } var box = Box(1); print box.value; print box.init(2) == box; var init = box.init; print init(1) == box; print box.value; fun init() { return 7; } print init();\n", 0, "> 1\ntrue\ntrue\n1\n7\n> \n", ""},
 		{"initializer cannot return a value", nil, "class Box { init() { return 1; } }\n", 0, "> > \n", "Cannot return a value from an initializer."},
-		{"initializer validates argument count", nil, "class Box { init(value) {} } Box();\n", 0, "> > \n", "Runtime error: Expected 1 arguments but got 0."},
-		{"bound method validates argument count", nil, "class Box { method(a) {} } var method = Box().method; method();\n", 0, "> > \n", "Runtime error: Expected 1 arguments but got 0."},
+		{"initializer validates argument count", nil, "class Box { init(value) {} } Box();\n", 0, "> > \n", "TypeError: Expected 1 arguments but got 0."},
+		{"bound method validates argument count", nil, "class Box { method(a) {} } var method = Box().method; method();\n", 0, "> > \n", "TypeError: Expected 1 arguments but got 0."},
 		{"dynamic method keys and field shadowing", nil, "class Box { method(a) { return a + 1; } } var b = Box(); var name = \"meth\" + \"od\"; print b[name](4); var method = b[name]; print method(8); b.method = clock; print b.method() >= 0; b.method = nil; begin { b.method(); } rescue { print \"shadowed\"; } print hasField(b, name); print delete(b, name); print hasField(b, name); print delete(b, name); print b.method(11);\n", 0, "> 5\n9\ntrue\nshadowed\ntrue\ntrue\nfalse\nfalse\n12\n> \n", ""},
 		{"invocation and explicit retrieval evaluation order", nil, "class Box { method(value) { return 1; } } fun replacement(value) { return 2; } var b = Box(); print b.method(b.method = replacement); delete(b, \"method\"); print (b.method)(b.method = replacement); delete(b, \"method\"); print b[\"method\"](b.method = replacement);\n", 0, "> 2\n1\n2\n> \n", ""},
 		{"methods can recurse and return methods", nil, "class Math { sum(n) { if (n == 0) return 0; return n + this.sum(n - 1); } get() { return this.sum; } empty() {} } var m = Math(); print m.get()(4); print m.empty();\n", 0, "> 10\nnil\n> \n", ""},
@@ -579,9 +616,9 @@ xs[-1];
 		{"this requires class context", nil, "class Box {} print this;\n", 0, "> > \n", "Cannot use 'this' outside of a class."},
 		{"nested function cannot capture this", nil, "class Box { method() { fun inner() { return this; } } }\n", 0, "> > \n", "Cannot capture an enclosing local variable before closures are supported."},
 		{"nested function inside initializer can return values", nil, "class Box { init() { fun value() { return 7; } this.value = value(); } } print Box().value;\n", 0, "> 7\n> \n", ""},
-		{"method failure can retry and survive REPL reuse", nil, "class Box { get() { return this.value; } } var box = Box(); begin { print box.get(); } rescue { box.value = 19; retry; }\nbox.absent();\nprint box.get();\n", 0, "> 19\n> > 19\n> \n", "Runtime error: Undefined property 'absent'."},
+		{"method failure can retry and survive REPL reuse", nil, "class Box { get() { return this.value; } } var box = Box(); begin { print box.get(); } rescue { box.value = 19; retry; }\nbox.absent();\nprint box.get();\n", 0, "> 19\n> > 19\n> \n", "PropertyError: Undefined property 'absent'."},
 		{"method declarations require a name", nil, "class Box { () {} }\n", 0, "> > \n", "Expect method name."},
-		{"class methods require a receiver instance", nil, "class Box { method() {} } Box.method();\n", 0, "> > \n", "Runtime error: Only instances have methods."},
+		{"class methods require a receiver instance", nil, "class Box { method() {} } Box.method();\n", 0, "> > \n", "TypeError: Only instances have methods."},
 		{"class declaration requires a name", nil, "class {}\n", 0, "> > \n", "Expect class name."},
 		{"indexed access requires a closing bracket", nil, "class Box {} var b = Box(); print b[\"x\";\n", 0, "> > \n", "Expect ']' after field name."},
 		{"call requires a closing parenthesis", nil, "class Box {} print Box(;\n", 0, "> > \n", "Expect expression."},
@@ -600,9 +637,9 @@ xs[-1];
 		{"hash is not a comment", nil, "print 1; # note\n", 0, "> > \n", "[line 1] Error: Unexpected '#'. Use // for comments.\n"},
 		{"lexical errors fail scripts", []string{broken}, "", 65, "", "[line 1] Error: Unexpected character.\n"},
 		{"recover at semicolon and print keyword", []string{recovery}, "", 65, "", "[line 1] Error at ';': Expect expression.\n[line 3] Error at 'print': Expect ';' after value.\n[line 3] Error at ';': Expect expression.\n"},
-		{"lint suggests a declared global and still executes", []string{"-lint", typo}, "", 70, "", "[line 2] Warning: Undefined global 'oops'. Did you mean 'ooops'?\n[line 2] Runtime error: Undefined variable 'oops'."},
-		{"script lint is opt-in", []string{typo}, "", 70, "", "[line 2] Runtime error: Undefined variable 'oops'."},
-		{"lint skips REPL input", []string{"-lint"}, "var ooops;\nprint oops;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'oops'."},
+		{"lint suggests a declared global and still executes", []string{"-lint", typo}, "", 70, "", "[line 2] Warning: Undefined global 'oops'. Did you mean 'ooops'?\nNameError: Undefined variable 'oops'.\n  --> " + typo + ":2:7\n"},
+		{"script lint is opt-in", []string{typo}, "", 70, "", "NameError: Undefined variable 'oops'.\n  --> " + typo + ":2:7\n"},
+		{"lint skips REPL input", []string{"-lint"}, "var ooops;\nprint oops;\n", 0, "> > > \n", "NameError: Undefined variable 'oops'.\n  --> <repl:2>:1:7\n"},
 		{"globals persist and can be redeclared", nil, "var greeting = \"Yess\";\ngreeting = greeting + \"f\";\nprint greeting;\nvar greeting; print greeting;\n", 0, "> > > Yessf\n> nil\n> \n", ""},
 		{"global assignment produces a value", nil, "var a; var b; print a = b = 5; print b;\n", 0, "> 5\n5\n> \n", ""},
 		{"local shadowing, assignment, and slot reuse", nil, "var a = 1; { var a = 2; { var b; print b = a = 3; } { var b; print b; } print a; } print a;\n", 0, "> 3\nnil\n3\n1\n> \n", ""},
@@ -624,7 +661,7 @@ xs[-1];
 		{"inner rescue failure reaches outer rescue", nil, "begin { begin { print missing; } rescue { print missing; } print 99; } rescue { print 4; }\n", 0, "> 4\n> \n", ""},
 		{"retry targets the nearest rescue inside a for loop", nil, "for (var i = 0; i < 2; i = i + 1) { var fixed = false; begin { print i; begin { if (!fixed) print missing; } rescue { fixed = true; retry; } } rescue { print 99; } }\n", 0, "> 0\n1\n> \n", ""},
 		{"next removes exited handlers and keeps enclosing handlers", nil, "begin { for (var i = 0; i < 2; i = i + 1) { begin { var x = i; next; } rescue { print 99; } } print missing; } rescue { print 4; }\n", 0, "> 4\n> \n", ""},
-		{"retry exits a nested protected region", nil, "var fixed = false; begin { if (!fixed) print missing; } rescue { begin { fixed = true; retry; } rescue { print 99; } }\nprint missing;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'missing'."},
+		{"retry exits a nested protected region", nil, "var fixed = false; begin { if (!fixed) print missing; } rescue { begin { fixed = true; retry; } rescue { print 99; } }\nprint missing;\n", 0, "> > > \n", "NameError: Undefined variable 'missing'.\n  --> <repl:2>:1:7\n"},
 		{"retry requires a rescue block", nil, "begin { retry; } rescue NameError { ignore; }\n", 0, "> > \n", "Cannot use 'retry' outside a rescue block."},
 		{"switch evaluates its value once and stops at the first match", nil, "var n = 0; switch (n = n + 1) { case n = 2: print 99; case 1: print n; case n = 3: print 99; default: print 99; } print n;\n", 0, "> 2\n2\n> \n", ""},
 		{"switch default, no match, and empty case", nil, "switch (nil) { case false: print 99; default: print 1; } switch (2) { case 1: print 99; } switch (3) { case 3: default: print 99; } switch (4) {} print 2;\n", 0, "> 1\n2\n> \n", ""},
@@ -637,7 +674,7 @@ xs[-1];
 		{"local self-initialization", nil, "var a = 1; { var a = a; }\n", 0, "> > \n", "Cannot access a local variable in its own initializer."},
 		{"duplicate local", nil, "{ var a; var a; }\n", 0, "> > \n", "Already a variable with this name in this scope."},
 		{"missing closing brace", nil, "{ var a;\n", 0, "> > \n", "Expect '}' after block."},
-		{"undefined assignment does not create a global", nil, "missing = 1;\nprint missing;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'missing'.\nRuntime error while executing source.\n[line 1] Runtime error: Undefined variable 'missing'.\n"},
+		{"undefined assignment does not create a global", nil, "missing = 1;\nprint missing;\n", 0, "> > > \n", "NameError: Undefined variable 'missing'.\n  --> <repl:1>:1:1\nNameError: Undefined variable 'missing'.\n  --> <repl:2>:1:7\n"},
 		{"invalid global assignment target", nil, "var a; a + 1 = 2;\n", 0, "> > \n", "Error at '=': Invalid assignment target."},
 		{"global operand after 255 constants", nil, strings.Repeat("0; ", 256) + "var a = 7; print a;\n", 0, "> 7\n> \n", ""},
 		{"missing closing parenthesis", nil, "(1 + 2\n", 0, "> > \n", "[line 2] Error at end: Expect ')' after expression.\n"},
@@ -654,7 +691,7 @@ xs[-1];
 		{"conditional missing colon", nil, "1 ? 2\n", 0, "> > \n", "[line 2] Error at end: Expect ':' after the middle operand.\n"},
 		{"conditional missing final operand", nil, "1 ? 2 :\n", 0, "> > \n", "[line 2] Error at end: Expect expression.\n"},
 		{"constants fold before the program runs", nil, "const MINUTE = 60; const HOUR = 60 * MINUTE; const NAME = \"Hi \" + \"Tessy\"; const BIG = (HOUR > 100) and \"big\" or \"small\"; const PICK = false ? 1 : -2; const INF = 1 / 0; print HOUR; print NAME == \"Hi Tessy\"; print BIG; print PICK; print INF == 1 / 0; print !NAME;\n", 0, "> 3600\ntrue\nbig\n-2\ntrue\nfalse\n> \n", ""},
-		{"constants are block scoped and can be shadowed", nil, "const N = 1; { const N = 2; print N; { var N = 3; print N; } print N; } fun f(N) { return N; } print f(4); print N; { const LOCAL = 5; } print LOCAL;\n", 0, "> 2\n3\n2\n4\n1\n> \n", "[line 1] Runtime error: Undefined variable 'LOCAL'."},
+		{"constants are block scoped and can be shadowed", nil, "const N = 1; { const N = 2; print N; { var N = 3; print N; } print N; } fun f(N) { return N; } print f(4); print N; { const LOCAL = 5; } print LOCAL;\n", 0, "> 2\n3\n2\n4\n1\n> \n", "NameError: Undefined variable 'LOCAL'.\n  --> <repl:1>:1:144\n"},
 		{"nested functions and case labels use constants", nil, "const TEN = 10; fun outer() { const STEP = 2; fun inner(n) { return n * STEP; } return inner(5); } switch (outer()) { case TEN: print \"ten\"; default: print \"other\"; }\n", 0, "> ten\n> \n", ""},
 		{"assigning a constant is a compile error", nil, "const LIMIT = 3; fun reset() { LIMIT = 4; }\n", 0, "> > \n", "[line 1] Error at 'LIMIT': Cannot assign to constant 'LIMIT'.\n"},
 		{"constants cannot be redeclared across inputs", nil, "const LIMIT = 3;\nvar LIMIT = 4;\nfun LIMIT() {}\nclass LIMIT {}\nconst LIMIT = 5;\nLIMIT = 6;\nprint LIMIT;\n", 0, "> > > > > > > 3\n> \n", "" +
@@ -668,7 +705,7 @@ xs[-1];
 			"[line 1] Error at 'B': Constant 'B' must be declared before any code that uses its name.\n" +
 			"[line 1] Error at ';': Expect expression.\n" +
 			"[line 1] Error at 'C': Constant 'C' must be declared before any code that uses its name.\n"},
-		{"constants commit when their input compiles", nil, "const W = 5; print missing;\nprint W;\nconst V = 1; print 1 +;\nprint V;\n", 0, "> > 5\n> > > \n", "[line 1] Error at ';': Expect expression.\n[line 1] Runtime error: Undefined variable 'V'."},
+		{"constants commit when their input compiles", nil, "const W = 5; print missing;\nprint W;\nconst V = 1; print 1 +;\nprint V;\n", 0, "> > 5\n> > > \n", "NameError: Undefined variable 'missing'.\n  --> <repl:1>:1:20\n[line 1] Error at ';': Expect expression.\nNameError: Undefined variable 'V'.\n  --> <repl:4>:1:7\n"},
 		{"constant expressions reject runtime work", nil, "const T = HashMap();\nvar rate = 2; const R = rate * 2;\nconst S = \"key\".size;\nconst F = (1)();\nconst BAD = 1 + \"a\";\nconst LIMIT;\nfor (const i = 0; i < 3; i = i + 1) print i;\nif (true) const A = 1;\n{ const D = 1; const D = 2; }\n", 0, "> > > > > > > > > > \n", "" +
 			"[line 1] Error at 'HashMap': Constant expression cannot call 'HashMap'.\n" +
 			"[line 1] Error at 'rate': Constant expression cannot read variable 'rate'.\n" +
@@ -682,28 +719,32 @@ xs[-1];
 		{"constant used before its declaration", []string{lateConstant}, "", 65, "", "[line 2] Error at 'LIMIT': Constant 'LIMIT' must be declared before any code that uses its name.\n"},
 		{"trace shows the folded constant", []string{"-trace", foldedConstant}, "", 0, "stack:\n0000    2 OP_CONSTANT         2 '3600'\nstack: [ 3600 ]\n0002    | OP_PRINT\n3600\nstack:\n0003    | OP_HALT\n", ""},
 		{"passing assertions do nothing", nil, "assert 1 < 2; assert 0; assert \"\"; print \"ok\";\n", 0, "> ok\n> \n", ""},
-		{"failed assertion uses its message and call frames", nil, "fun withdraw(amount) { assert amount > 0, \"amount must be positive\"; } withdraw(0);\n", 0, "> > \n", "[line 1] Runtime error: Assertion failed: amount must be positive.\n[line 1] in withdraw()\n[line 1] in script\nRuntime error while executing source.\n"},
-		{"failed assertion without a message repeats its condition", nil, "assert nil;\nassert false, \"Stop!\";\n", 0, "> > > \n", "[line 1] Runtime error: Assertion failed: nil.\nRuntime error while executing source.\n[line 1] Runtime error: Assertion failed: Stop!\nRuntime error while executing source.\n"},
-		{"failed assertion ends a script at its line", []string{failedAssert}, "", 70, "", "[line 2] Runtime error: Assertion failed: balance >= 10.\nRuntime error while executing source.\n"},
+		{"failed assertion uses its message and call frames", nil, "fun withdraw(amount) { assert amount > 0, \"amount must be positive\"; } withdraw(0);\n", 0, "> > \n",
+			"AssertionError: Assertion failed: amount must be positive.\n  --> <repl:1>:1:24\nStack trace:\n  withdraw()  <repl:1>:1:24\n  script  <repl:1>:1:72\n"},
+		{"failed assertion without a message repeats its condition", nil, "assert nil;\nassert false, \"Stop!\";\n", 0, "> > > \n", "AssertionError: Assertion failed: nil.\n  --> <repl:1>:1:1\nAssertionError: Assertion failed: Stop!\n  --> <repl:2>:1:1\n"},
+		{"failed assertion ends a script at its line", []string{failedAssert}, "", 70, "", "AssertionError: Assertion failed: balance >= 10.\n  --> " + failedAssert + ":2:1\n"},
 		{"a normal run ignores doc tests", []string{docTests}, "", 0, "/// assert false;\n5\n", ""},
 		{"-test runs doc tests with only declarations", []string{"-test", docTests}, "", 0, "4 passed.\n", ""},
 		{"-test reports failing doc tests at their file lines", []string{"-test", failingDocTests}, "", 1, "2 passed, 4 failed.\n", "" +
-			"[line 2] Runtime error: Assertion failed: fee(50) == 2.\nFAIL line 2: assert fee(50) == 2;\n" +
-			"[line 5] Runtime error: Undefined variable 'price'.\n[line 5] in total()\n[line 6] in script\nFAIL line 6: assert total() == 255;\n" +
-			"[line 8] Runtime error: Undefined variable 'shared'.\nFAIL line 8: assert shared == 1, \"each test starts fresh\";\n" +
+			"AssertionError: Assertion failed: fee(50) == 2.\n  --> " + failingDocTests + ":2:5\nFAIL line 2: assert fee(50) == 2;\n" +
+			"NameError: Undefined variable 'price'.\n  --> " + failingDocTests + ":5:22\nStack trace:\n" +
+			"  total()  " + failingDocTests + ":5:22\n  script  " + failingDocTests + ":6:12\nFAIL line 6: assert total() == 255;\n" +
+			"NameError: Undefined variable 'shared'.\n  --> " + failingDocTests + ":8:12\nFAIL line 8: assert shared == 1, \"each test starts fresh\";\n" +
 			"[line 9] Error at ';': Expect expression.\nFAIL line 9: assert nosuch(;\n"},
 		{"-test reports compile errors in skipped lines", []string{"-test", brokenDocTests}, "", 65, "", "[line 3] Error at 'print': Expect ';' after variable declaration.\n"},
 		{"-test on a file without tests", []string{"-test", comments}, "", 0, "0 passed.\n", ""},
 		{"-test needs a file", []string{"-test"}, "", 64, "", "zacscript -test [-trace] [-contracts=true|false] path\n"},
 		{"contracts default off", []string{brokenContract}, "", 0, "3\n", ""},
-		{"contracts enabled", []string{"-contracts", brokenContract}, "", 70, "", "[line 2] Runtime error: Contract violation: ensure result > n. Condition was false.\n[line 2] in wrong()\n[line 3] in script\n"},
-		{"debug checks contracts", []string{"-debug", brokenContract}, "", 70, "", "Runtime error: Contract violation: ensure result > n"},
+		{"contracts enabled", []string{"-contracts", brokenContract}, "", 70, "", fmt.Sprintf(
+			"ContractViolation: Contract violation: ensure result > n. Condition was false.\n  --> %[1]s:2:16\nStack trace:\n"+
+				"  wrong()  %[1]s:2:16\n  script  %[1]s:3:7\n", brokenContract)},
+		{"debug checks contracts", []string{"-debug", brokenContract}, "", 70, "", "ContractViolation: Contract violation: ensure result > n"},
 		{"debug override", []string{"-contracts=false", "-debug", brokenContract}, "", 0, "3\n", ""},
-		{"doc tests check contracts", []string{"-test", brokenContract}, "", 1, "0 passed, 1 failed.\n", "Runtime error: Contract violation: ensure result > n"},
+		{"doc tests check contracts", []string{"-test", brokenContract}, "", 1, "0 passed, 1 failed.\n", "ContractViolation: Contract violation: ensure result > n"},
 		{"doc tests override", []string{"-test", "-contracts=false", brokenContract}, "", 0, "1 passed.\n", ""},
 		{"contract examples", []string{"-test", "testdata/contracts.zac"}, "", 0, "7 passed.\n", ""},
-		{"require before old", []string{"-contracts"}, "fun f(xs) { require len(xs) > 0; ensure result == old(xs[0]); print 99; } begin { f([]); } rescue { print 42; }\nprint 7;\n", 0, "> > 7\n> \n", "Runtime error: Contract violation: require len(xs) > 0"},
-		{"old error cannot be rescued", []string{"-contracts"}, "fun f(xs) { ensure result == old(xs[0]); } begin { f([]); } rescue { print 42; }\n", 0, "> > \n", "Runtime error: Contract violation: ensure result == old(xs[0]). List index 0 is out of range"},
+		{"require before old", []string{"-contracts"}, "fun f(xs) { require len(xs) > 0; ensure result == old(xs[0]); print 99; } begin { f([]); } rescue { print 42; }\nprint 7;\n", 0, "> > 7\n> \n", "ContractViolation: Contract violation: require len(xs) > 0"},
+		{"old error cannot be rescued", []string{"-contracts"}, "fun f(xs) { ensure result == old(xs[0]); } begin { f([]); } rescue { print 42; }\n", 0, "> > \n", "ContractViolation: Contract violation: ensure result == old(xs[0]). List index 0 is out of range"},
 		{"types: mismatches between known types are compile errors", []string{typeErrors}, "", 65, "", "" +
 			"[line 3] Error at 'count': count is num, so it cannot hold str.\n" +
 			"[line 4] Error at '\"ten\"': fee expects amount to be num, got str.\n" +
@@ -719,7 +760,7 @@ xs[-1];
 			"[line 16] Error at 'local': local is bool, so it cannot hold num.\n"},
 		{"types: values of unknown type are checked while running", []string{typeChecks}, "", 70,
 			"0.06\nargument\nimplicit nil return\nnil\nreturn\nfixed local\nfixed global\nvroom\nclass type\n",
-			"[line 22] Runtime error: Account expects owner to be str, got num.\nRuntime error while executing source.\n"},
+			"TypeError: Account expects owner to be str, got num.\n  --> " + typeChecks + ":22:1\n"},
 		{"lists: literals, built-ins, equality, printing and loops", []string{lists}, "", 0,
 			"3\n[\"tea\", \"oat milk\", \"bread\"]\nbread\ntea\n[\"coffee\", \"jam\", \"oat milk\"]\ncake\ntrue\nfalse\n" +
 				"[1, \"a\", nil, true, <HashMap>, []]\n[[...]]\ntrue\n4\n1\n3\n4\n3\nvroom\n", ""},
@@ -737,13 +778,13 @@ xs[-1];
 			"[line 12] Error at ')': Expected 1 arguments but got 2.\n"},
 		{"lists: indexes and item types are checked while running", []string{listChecks}, "", 70,
 			"past the end\nfraction\ncannot grow by index\nempty pop\ntyped list keeps its type\n[1, \"a\", nil]\nflexible list is not [num]\nloop over a non-list\n",
-			"[line 13] Runtime error: List index -1 is out of range for a list of length 3.\nRuntime error while executing source.\n"},
+			"IndexError: List index -1 is out of range for a list of length 3.\n  --> " + listChecks + ":13:1\n"},
 		{"lists: a global list keeps its item type across prompt inputs", nil, "var xs = [1];\npush(xs, \"a\");\npush(xs, 2); print xs;\n", 0, "> > > [1, 2]\n> \n", "[line 1] Error at '\"a\"': List holds num, so it cannot hold str.\n"},
 		{"types: assigning another function drops the old signature", nil, "fun one(a) { return a; } fun two(a, b) { return b; } { var flag = true; one = two; flag = false; } print one(1, 2);\n", 0, "> 2\n> \n", ""},
 		{"types: a global keeps its type across prompt inputs until redeclared", nil, "var x = 1;\nx = \"a\";\nfun f(v) { x = v; }\nf(\"a\");\nvar x = \"text\";\nf(2);\n", 0, "> > > > > > > \n", "" +
 			"[line 1] Error at 'x': x is num, so it cannot hold str.\n" +
-			"[line 1] Runtime error: x is num, so it cannot hold str.\n[line 1] in f()\n[line 1] in script\nRuntime error while executing source.\n" +
-			"[line 1] Runtime error: x is str, so it cannot hold num.\n"},
+			"TypeError: x is num, so it cannot hold str.\n  --> <repl:3>:1:12\nStack trace:\n  f()  <repl:3>:1:12\n  script  <repl:4>:1:1\n" +
+			"TypeError: x is str, so it cannot hold num.\n  --> <repl:3>:1:12\nStack trace:\n  f()  <repl:3>:1:12\n  script  <repl:6>:1:1\n"},
 		{"rescue handles a failed assertion", nil, "begin { assert false, \"nope\"; } rescue { print \"rescued\"; } print \"after\";\n", 0, "> rescued\nafter\n> \n", ""},
 		{"assertion syntax errors", nil, "assert;\nassert true, 42;\nvar ok = assert true;\nassert true\n", 0, "> > > > > \n", "" +
 			"[line 1] Error at ';': Expect expression.\n" +
@@ -773,16 +814,21 @@ xs[-1];
 			if stdout.String() != test.stdout {
 				t.Errorf("stdout = %q, want %q", &stdout, test.stdout)
 			}
-			if test.stderrPart == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), test.stderrPart) {
+			var path string
+			if n := len(test.args); n > 0 && !strings.HasPrefix(test.args[n-1], "-") {
+				path = test.args[n-1]
+			}
+			diagnostics := checkCompileLocations(t, stderr.String(), path)
+			// Complete snapshots must not hide duplicate reports or extra frames.
+			complete := test.stderrPart == "" || (test.status != 64 && strings.HasSuffix(test.stderrPart, "\n"))
+			if complete && diagnostics != test.stderrPart || !strings.Contains(diagnostics, test.stderrPart) {
 				t.Errorf("stderr = %q, want %q", &stderr, test.stderrPart)
 			}
 			if got, want := strings.Contains(stderr.String(), "Warning:"), strings.Contains(test.stderrPart, "Warning:"); got != want {
 				t.Errorf("lint warning present = %t, want %t", got, want)
 			}
-			// Under -test, a FAIL line replaces the runtime-failure phrase.
-			wantPhrase := strings.Contains(test.stderrPart, "Runtime error:") && !slices.Contains(test.args, "-test")
-			if got := strings.Contains(stderr.String(), "Runtime error while executing source."); got != wantPhrase {
-				t.Errorf("runtime-failure phrase present = %t, want %t", got, wantPhrase)
+			if strings.Contains(stderr.String(), "Runtime error while executing source.") {
+				t.Errorf("unexpected runtime error footer: %q", &stderr)
 			}
 		})
 	}

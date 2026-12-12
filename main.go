@@ -15,7 +15,7 @@ func main() {
 	lint := flags.Bool("lint", false, "warn about risky rescues, undefined globals and ambiguous forwarding in script files")
 	test := flags.Bool("test", false, "run the file's /// assert tests instead of the file")
 	check := flags.Bool("check", false, "compile a script without running it")
-	debug := flags.Bool("debug", false, "enable development checks")
+	debug := flags.Bool("debug", false, "enable development checks and source excerpts")
 	contracts := flags.Bool("contracts", false, "check require and ensure (default on with -debug or -test)")
 	flags.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: zacscript [-trace] [-lint] [-debug] [-contracts=true|false] [path]")
@@ -30,7 +30,8 @@ func main() {
 		os.Exit(64)
 	}
 
-	vm := VM{TraceExecution: *trace, Contracts: *debug || *test}
+	stderr, err := os.Stderr.Stat()
+	vm := VM{TraceExecution: *trace, Contracts: *debug || *test, excerpts: *debug || (err == nil && stderr.Mode()&os.ModeCharDevice != 0)}
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "contracts" {
 			vm.Contracts = *contracts
@@ -41,7 +42,7 @@ func main() {
 		flags.Usage()
 		os.Exit(64)
 	case *test && flags.NArg() == 1:
-		os.Exit(runTests(flags.Arg(0), *trace, vm.Contracts))
+		os.Exit(runTests(flags.Arg(0), vm))
 	case *test:
 		flags.Usage()
 		os.Exit(64)
@@ -59,15 +60,16 @@ func main() {
 
 func repl(vm *VM) {
 	reader := bufio.NewReader(os.Stdin)
-	for {
+	for submission := 1; ; submission++ {
 		fmt.Print("> ")
 		line, err := reader.ReadString('\n')
 		if err != nil && err != io.EOF {
 			fmt.Fprintln(os.Stderr, "Could not read input:", err)
 			os.Exit(74)
 		}
+		vm.sourcePath = fmt.Sprintf("<repl:%d>", submission)
 		if len(line) > 0 && vm.Interpret(line) == InterpretRuntimeError {
-			reportRuntimeError()
+			vm.reportRuntimeError()
 		}
 		if err == io.EOF {
 			fmt.Println()
@@ -77,6 +79,7 @@ func repl(vm *VM) {
 }
 
 func runFile(vm *VM, path string, lintEnabled, check bool) {
+	vm.sourcePath = path
 	source, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Could not read file %q: %v\n", path, err)
@@ -99,7 +102,7 @@ func runFile(vm *VM, path string, lintEnabled, check bool) {
 	case InterpretCompileError:
 		os.Exit(65)
 	case InterpretRuntimeError:
-		reportRuntimeError()
+		vm.reportRuntimeError()
 		os.Exit(70)
 	}
 }
@@ -109,28 +112,29 @@ func runFile(vm *VM, path string, lintEnabled, check bool) {
 // fun, class, exception and const declarations, so tests cannot affect each other.
 // It returns the exit code: 0 all passed, 1 a test failed, 65 or 70 when the
 // file itself fails to compile or to set up.
-func runTests(path string, trace, contracts bool) int {
+func runTests(path string, options VM) int {
 	source, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Could not read file %q: %v\n", path, err)
 		return 74
 	}
 	setup := func() (*VM, InterpretResult) {
-		vm := &VM{TraceExecution: trace, Contracts: contracts, declarationsOnly: true}
+		vm := &VM{sourcePath: path, excerpts: options.excerpts, TraceExecution: options.TraceExecution, Contracts: options.Contracts, declarationsOnly: true}
 		result := vm.interpretSource(string(source), nil)
 		vm.declarationsOnly = false
 		return vm, result
 	}
-	switch _, result := setup(); result {
+	switch vm, result := setup(); result {
 	case InterpretCompileError:
 		return 65
 	case InterpretRuntimeError:
-		reportRuntimeError()
+		vm.reportRuntimeError()
 		return 70
 	}
 
 	// The file compiled, so scanning it again reaches EOF without errors.
 	scanner := NewScanner(string(source))
+	lines := strings.Split(scanner.Source, "\n")
 	for scanner.ScanToken().Type != TokenEOF {
 	}
 	passed, failed := 0, 0
@@ -139,8 +143,16 @@ func runTests(path string, trace, contracts bool) int {
 			continue // Documentation, not a test.
 		}
 		vm, _ := setup()
-		// Leading newlines make errors report the comment's line in the file.
-		if vm.interpretSource(strings.Repeat("\n", comment.line-1)+comment.text, nil) == InterpretOK {
+		// Preserve the assertion's original position without executing earlier code.
+		line := lines[comment.line-1]
+		prefix := line[:strings.LastIndex(line, comment.text)]
+		padding := strings.Map(func(r rune) rune {
+			if r == '\t' {
+				return r
+			}
+			return ' '
+		}, prefix)
+		if vm.interpretSource(strings.Repeat("\n", comment.line-1)+padding+comment.text, nil) == InterpretOK {
 			passed++
 		} else {
 			failed++
@@ -169,6 +181,8 @@ func hasAssert(text string) bool {
 	}
 }
 
-func reportRuntimeError() {
-	fmt.Fprintln(os.Stderr, "Runtime error while executing source.")
+func (vm *VM) reportRuntimeError() {
+	if !vm.reported {
+		fmt.Fprintln(os.Stderr, "Runtime error while executing source.")
+	}
 }

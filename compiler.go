@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -127,7 +128,7 @@ func init() {
 	expressionRules[TokenQuestion] = parseRule{infix: (*parser).conditional, precedence: precConditional}
 	expressionRules[TokenNumber] = parseRule{prefix: (*parser).number}
 	expressionRules[TokenString] = parseRule{prefix: (*parser).stringLiteral}
-	expressionRules[TokenLeftParen] = parseRule{prefix: (*parser).grouping, infix: (*parser).call, precedence: precCall}
+	expressionRules[TokenLeftParen] = parseRule{prefix: (*parser).grouping, precedence: precCall}
 	// Property setters need the surrounding expression's assignment permission.
 	expressionRules[TokenDot] = parseRule{precedence: precCall}
 	expressionRules[TokenLeftBracket] = parseRule{precedence: precCall}
@@ -145,6 +146,14 @@ func ruleFor(kind TokenType) parseRule {
 }
 
 func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
+	if uint64(len(source)) > math.MaxUint32 {
+		fmt.Fprintln(os.Stderr, "Source exceeds the 32-bit source offset limit.")
+		return false
+	}
+	chunk.source = newSourceFile(vm.sourcePath, source)
+	if !vm.excerpts {
+		chunk.source.text = ""
+	}
 	vm.compiling = chunk
 	defer func() { vm.compiling = nil }()
 	p := parser{functionCompiler: &functionCompiler{chunk: chunk}, scanner: NewScanner(source), vm: vm, lint: lint,
@@ -214,6 +223,7 @@ func (p *parser) finish(opcode byte) bool {
 			p.vm.globals.bindings[id].static = typ
 		}
 	}
+	p.chunk.span = p.previous.sourceSpan
 	p.chunk.Write(opcode, p.previous.Line)
 	return true
 }
@@ -264,10 +274,11 @@ func (p *parser) funDeclaration() {
 
 // functionBody compiles a function and returns its signature.
 func (p *parser) functionBody(name Token, method bool) *signature {
-	function := &ObjFunction{chunk: Chunk{globals: &p.vm.globals}, initializer: method && name.Lexeme == "init"}
+	function := &ObjFunction{chunk: Chunk{globals: &p.vm.globals, source: p.chunk.source}, initializer: method && name.Lexeme == "init"}
 	sig := &signature{name: name.Lexeme}
 	// Publish the function in its enclosing chunk before allocating its name
 	// or body strings, so stress GC sees the entire compiler chain.
+	p.chunk.span = name.sourceSpan
 	if err := p.chunk.WriteConstant(Value{kind: functionKind, function: function}, name.Line); err != nil {
 		p.errorAt(name, err.Error())
 		return sig
@@ -329,6 +340,7 @@ func (p *parser) functionBody(name Token, method bool) *signature {
 		p.contractSection()
 		p.blockContents()
 	}
+	p.chunk.span = p.previous.sourceSpan
 	p.emitReturn(p.previous.Line)
 	if p.contracts != nil {
 		p.finishContracts()
@@ -372,6 +384,7 @@ func (p *parser) checkStore(subject Token, want staticType, selfChecking bool) {
 		p.ruleError(subject, holdMessage(subject.Lexeme, want, p.exprType.String()))
 	case verdictMaybe:
 		if !selfChecking {
+			p.chunk.span = subject.sourceSpan
 			p.emitTypeCheck(typedName{name: subject.Lexeme, typ: want}, subject.Line)
 		}
 	}
@@ -430,6 +443,7 @@ func (p *parser) returnStatement() {
 	if p.match(TokenSemicolon) {
 		p.exprType = staticType{kind: typeNil}
 		p.checkReturn(keyword)
+		p.chunk.span = keyword.sourceSpan
 		p.emitReturn(keyword.Line)
 		return
 	} else {
@@ -443,6 +457,7 @@ func (p *parser) returnStatement() {
 		p.consume(TokenSemicolon, "Expect ';' after return value.")
 	}
 	if !p.panicMode {
+		p.chunk.span = keyword.sourceSpan
 		p.returnValue(keyword.Line)
 	}
 }
@@ -816,6 +831,7 @@ func (p *parser) classDeclaration(exception bool) {
 	if known && !p.hadError {
 		p.knownClasses[name.Lexeme] = shape
 	}
+	p.chunk.span = name.sourceSpan
 	p.chunk.Write(OpEndClass, name.Line)
 	p.chunk.Write(OpPop, name.Line)
 }
@@ -869,6 +885,7 @@ func (p *parser) delegateDeclaration(class Token) delegateSpec {
 		return spec
 	}
 	p.chunk.delegates = append(p.chunk.delegates, spec)
+	p.chunk.span = field.sourceSpan
 	if index <= 255 {
 		p.chunk.Write(OpDelegate, field.Line)
 		p.chunk.Write(byte(index), field.Line)
@@ -1046,6 +1063,7 @@ func (p *parser) assertStatement() {
 		p.errorAt(keyword, err.Error())
 		return
 	}
+	p.chunk.span = keyword.sourceSpan
 	p.chunk.writeLongInstruction(OpAssert, index, keyword.Line)
 }
 
@@ -1157,6 +1175,7 @@ func (p *parser) nextStatement() {
 
 func (p *parser) jumpBackTo(target jumpTarget, keyword Token) {
 	// Only this path leaves these scopes and handlers.
+	p.chunk.span = keyword.sourceSpan
 	p.emitExits(target.handlerDepth, keyword.Line)
 	p.popLocals(target.localCount, keyword.Line)
 	p.emitLoop(target.offset, keyword)
@@ -1344,7 +1363,9 @@ func (p *parser) errorAt(token Token, message string) {
 	default:
 		location = fmt.Sprintf(" at '%s'", token.Lexeme)
 	}
-	fmt.Fprintf(os.Stderr, "[line %d] Error%s: %s\n", token.Line, location, message)
+	loc := p.chunk.source.location(token.sourceSpan)
+	fmt.Fprintf(os.Stderr, "[line %d] Error%s: %s\n", loc.line, location, message)
+	loc.writeLocation(os.Stderr, p.vm.excerpts)
 }
 
 // ruleError reports a rule broken by code that parsed correctly. Parsing
@@ -1373,6 +1394,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 		return
 	}
 	p.advance()
+	start := p.previous.start
 	p.exprType = staticType{}
 	expected := p.expected
 	p.expected = staticType{}
@@ -1407,10 +1429,12 @@ func (p *parser) parsePrecedence(minimum precedence) {
 		}
 		p.advance()
 		switch p.previous.Type {
+		case TokenLeftParen:
+			p.call(start)
 		case TokenDot:
-			p.dot(canAssign)
+			p.dot(start, canAssign)
 		case TokenLeftBracket:
-			p.subscript(canAssign)
+			p.subscript(start, canAssign)
 		default:
 			rule.infix(p)
 		}
@@ -1552,6 +1576,7 @@ func (p *parser) emitGlobal(opcode byte, name Token) {
 		return
 	}
 	p.chunk.globals = &p.vm.globals
+	p.chunk.span = name.sourceSpan
 	p.chunk.writeLongInstruction(opcode, id, name.Line)
 	if p.lint != nil {
 		if opcode == OpDefineGlobal {
@@ -1619,7 +1644,7 @@ func (p *parser) grouping() {
 	p.consume(TokenRightParen, "Expect ')' after expression.")
 }
 
-func (p *parser) call() {
+func (p *parser) call(start int) {
 	if p.folding {
 		p.errorAt(p.previous, "Constant expression cannot call a value.")
 		return
@@ -1629,6 +1654,7 @@ func (p *parser) call() {
 	if p.panicMode {
 		return
 	}
+	p.chunk.span = sourceSpan{start, p.previous.end}
 	p.chunk.Write(OpCall, p.previous.Line)
 	p.chunk.Write(byte(count), p.previous.Line)
 	p.exprType = staticType{}
@@ -1732,7 +1758,7 @@ func (p *parser) argumentList(callees ...staticType) (int, []staticType, []Token
 	return count, types, starts
 }
 
-func (p *parser) dot(canAssign bool) {
+func (p *parser) dot(start int, canAssign bool) {
 	if p.folding {
 		p.errorAt(p.previous, "Constant expression cannot access fields or map entries.")
 		return
@@ -1753,6 +1779,7 @@ func (p *parser) dot(canAssign bool) {
 	} else if p.clause == "" && p.match(TokenLeftParen) {
 		count, _, _ := p.argumentList()
 		if !p.panicMode {
+			p.chunk.span = sourceSpan{start, p.previous.end}
 			p.emitNameInstruction(OpInvoke, OpInvokeLong, name)
 			p.chunk.Write(byte(count), p.previous.Line)
 		}
@@ -1762,6 +1789,7 @@ func (p *parser) dot(canAssign bool) {
 		p.exprType = staticType{}
 	}
 	if !p.panicMode {
+		p.chunk.span = sourceSpan{start, name.end}
 		p.emitNameInstruction(short, long, name)
 	}
 }
@@ -1777,7 +1805,7 @@ func (p *parser) checkDelegateField(class string, field Token) {
 	}
 }
 
-func (p *parser) subscript(canAssign bool) {
+func (p *parser) subscript(receiverStart int, canAssign bool) {
 	if p.folding {
 		p.errorAt(p.previous, "Constant expression cannot access fields or map entries.")
 		return
@@ -1786,7 +1814,7 @@ func (p *parser) subscript(canAssign bool) {
 	start := p.current
 	p.parsePrecedence(precAssignment)
 	p.consume(TokenRightBracket, "Expect ']' after field name.")
-	end := p.previous
+	closeBracket := p.previous
 	var item staticType // A typed list's items have a known type.
 	if receiver.kind == typeList && !receiver.nilable {
 		if certain(p.exprType) && p.exprType.kind != typeNum {
@@ -1808,7 +1836,8 @@ func (p *parser) subscript(canAssign bool) {
 	} else if p.clause == "" && p.match(TokenLeftParen) {
 		count, _, _ := p.argumentList()
 		if !p.panicMode {
-			p.chunk.Write(OpInvokeIndex, end.Line)
+			p.chunk.span = sourceSpan{receiverStart, p.previous.end}
+			p.chunk.Write(OpInvokeIndex, closeBracket.Line)
 			p.chunk.Write(byte(count), p.previous.Line)
 		}
 		p.exprType = staticType{}
@@ -1817,7 +1846,8 @@ func (p *parser) subscript(canAssign bool) {
 		p.exprType = item
 	}
 	if !p.panicMode {
-		p.chunk.Write(opcode, end.Line)
+		p.chunk.span = sourceSpan{receiverStart, closeBracket.end}
+		p.chunk.Write(opcode, closeBracket.Line)
 	}
 }
 
@@ -1827,6 +1857,7 @@ func (p *parser) unary() {
 	if p.panicMode {
 		return
 	}
+	p.chunk.span = operator.sourceSpan
 	switch operator.Type {
 	case TokenMinus:
 		if certain(p.exprType) && p.exprType.kind != typeNum {
@@ -1925,6 +1956,7 @@ func (p *parser) binary() {
 	case TokenGreaterEqual:
 		opcode = OpGreaterEqual
 	}
+	p.chunk.span = operator.sourceSpan
 	p.chunk.Write(opcode, operator.Line)
 }
 
@@ -2030,6 +2062,7 @@ func (p *parser) listLiteral(expected staticType) {
 		return
 	}
 	p.chunk.typeChecks = append(p.chunk.typeChecks, typedName{typ: item})
+	p.chunk.span = sourceSpan{open.start, p.previous.end}
 	p.chunk.Write(OpList, open.Line)
 	p.chunk.Write(byte(count), open.Line)
 	p.chunk.writeOperand(index, 3, open.Line)
@@ -2072,6 +2105,7 @@ func (p *parser) forInStatement(keyword, name Token) {
 		p.locals[len(p.locals)-1].typ = *listType.item
 	}
 	start := len(p.chunk.Code)
+	p.chunk.span = keyword.sourceSpan
 	p.chunk.Write(OpForEach, keyword.Line)
 	p.chunk.writeOperand(slot, 3, keyword.Line)
 	exit := len(p.chunk.Code)

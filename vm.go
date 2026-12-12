@@ -26,6 +26,10 @@ type VM struct {
 	StackTop       int // Index of the next unused stack slot.
 	TraceExecution bool
 	Contracts      bool // Used only when compiling source.
+	sourcePath     string
+	excerpts       bool
+	reported       bool
+	hadViolation   bool // A saved exception can outlive the failing REPL submission.
 	strings        Table
 	globals        globalTable
 	constants      map[string]Value // Global constants; the compiler inlines them, so no instruction reads them.
@@ -51,6 +55,7 @@ type errorHandler struct {
 	stackTop int
 	frames   int
 	managed  bool
+	rescuing bool // The hidden original exception lives at stackTop.
 	resuming bool // release is running with the original failure saved at stackTop.
 }
 
@@ -194,6 +199,7 @@ func (vm *VM) InterpretChunk(chunk *Chunk) InterpretResult {
 }
 
 func (vm *VM) interpretChunk(chunk *Chunk, constantsInterned bool) InterpretResult {
+	vm.reported = false
 	vm.Chunk = chunk
 	vm.IP = 0
 	vm.truncateStack(0)
@@ -266,17 +272,37 @@ func (vm *VM) run() InterpretResult {
 			class.exception, class.shortException = true, short == 1
 		case OpRetry:
 			limit, ok := vm.Chunk.readOperand(vm.IP, 3)
-			if !ok || available < 2 || vm.Stack[vm.StackTop-2].kind != numberKind {
+			i := len(vm.handlers) - 1
+			for i >= frame.handlerBase && !vm.handlers[i].rescuing {
+				i--
+			}
+			if !ok || i < frame.handlerBase {
 				return InterpretRuntimeError
 			}
 			vm.IP += 3
-			counter := &vm.Stack[vm.StackTop-2]
-			if limit == 0 || counter.number < float64(limit) {
-				counter.number++
-				vm.pop()
+			slot := vm.handlers[i].stackTop
+			if slot <= floor || slot >= vm.StackTop || vm.Stack[slot-1].kind != numberKind {
+				return InterpretRuntimeError
+			}
+			if limit == 0 || vm.Stack[slot-1].number < float64(limit) {
 				continue
 			}
-			fallthrough
+			// Exhaustion exits intervening tries but still owes every release(error).
+			kept := vm.handlers[:i]
+			for _, h := range vm.handlers[i+1:] {
+				if h.managed {
+					kept = append(kept, h)
+				}
+			}
+			vm.handlers = kept
+			if !vm.propagate(vm.Stack[slot].instance) {
+				return InterpretRuntimeError
+			}
+		case OpCommitRetry:
+			if available < 1 || vm.Stack[vm.StackTop-1].kind != numberKind {
+				return InterpretRuntimeError
+			}
+			vm.Stack[vm.StackTop-1].number++
 		case OpRaise:
 			if available < 1 {
 				return InterpretRuntimeError
@@ -873,6 +899,7 @@ func (vm *VM) run() InterpretResult {
 		}
 		if errorMessage != "" {
 			if contract != "" {
+				vm.hadViolation = true
 				info := &exceptionInfo{fatal: true, message: "Contract violation: " + contract + ". " + errorMessage}
 				contract = ""
 				if !vm.propagate(&ObjInstance{class: ClassValue(StringValue("ContractViolation").object).class, failure: info}) {
@@ -1009,6 +1036,7 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 						return "Cause must be an exception."
 					}
 					info.cause = cause.instance
+					cause.instance.failure.usedAsCause = true
 				}
 				break
 			}

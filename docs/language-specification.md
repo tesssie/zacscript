@@ -804,9 +804,9 @@ print settings.verbose; // false
 The compiler rejects known non-instance managers. At runtime, missing methods or wrong argument counts raise `TypeError` before acquisition. Leave the single parameter of `release(error)` untyped so it accepts `nil` and any failure. Methods may be delegated. Changing the local name or replacing a delegate cannot redirect the saved cleanup method.
 
 - If `acquire()` fails, the block never starts and this manager gets no `release` call.
-- After successful entry, `release(nil)` runs exactly once on normal completion or when `return`, `next` or `retry` leaves the block. A return expression runs before cleanup and postconditions run afterwards.
+- After successful entry, `release(nil)` runs exactly once on normal completion or when `return`, `next` or an allowed `retry` leaves the block. An exhausted retry passes the last exception to `release(error)` instead. A return expression runs before cleanup and postconditions run afterwards.
 - An escaping exception runs `release(error)` before an outer rescue. Recovery inside the block leaves the manager active. Contract violations pass a failure with `kind` equal to `"ContractViolation"` and still bypass rescue.
-- Nested managers release in reverse order. A release return value never suppresses a failure. A failing release cancels a normal exit. If an exception is already escaping, it stays primary and its unhandled diagnostic includes cleanup failures.
+- Nested managers release in reverse order. A release return value never suppresses a failure. A failing release cancels a normal exit. If an exception is already escaping, it stays primary. `err.cleanupFailures` contains the exceptions that escaped release, innermost first. Rethrowing the primary adds no duplicate. Rescue filters match only the primary. A contract violation during cleanup still bypasses rescue.
 
 `use` manages cleanup, not ownership. It cannot prevent a caller from keeping a reference or calling the methods directly. Run `go run . -test testdata/use.zac` for [examples](../testdata/use.zac) or see [ADR 0017](adr/0017-managed-scopes-with-use.md).
 
@@ -861,7 +861,11 @@ Handlers match the exact class in source order. Use `rescue KeyError, IndexError
 
 Built-in exceptions are `KeyError` (missing map key), `IndexError` (invalid list position or empty pop), `NameError` (undefined global), `PropertyError` (property lookup), `AssertionError`, `StackOverflowError` and `TypeError` (invalid operands, arguments, assignments and other type failures).
 
-Read `err.kind`, `err.message`, `err.cause`, `err.line`, `err.function` and `err.stack`. These properties are read-only. The stack is a fresh list of strings, innermost first. Without a cause, `err.cause` is `nil`. Before the first raise, the line and function are `nil` and the stack is empty. Bare `raise;` inside a rescue propagates the original failure outward, skipping sibling handlers. Raising an existing exception preserves its first trace. Only an unhandled exception prints a diagnostic with its causes.
+`err.kind` and `err.message` describe the failure. `err.cause` holds the explicit cause, or `nil` if absent. When a new exception first arises inside a rescue or a helper it calls, Zacscript automatically saves the innermost rescued error as its cause unless you supplied one. Bare `raise;` propagates the original failure outward, skipping sibling handlers. Raising an existing exception preserves its first trace and cause.
+
+Use `err.frames[0]` for the exact origin. Frames list `file`, `line`, `column` and `function`, innermost first. `err.file`, `err.column` and `err.function` come from the first frame. For compatibility, `err.line` and the strings in `err.stack` keep the original instruction line. A lookup spanning lines 2 to 4 can report line 4 there, while the CLI and `err.frames[0]` point to the start on line 2. Before the first raise, the origin fields are `nil` and both lists are empty. Each read of `frames`, `stack` or `cleanupFailures` returns a fresh list. Cleanup entries are the actual exceptions, each with its own trace.
+
+All diagnostic properties are read-only. **Migration:** rename custom exception fields, methods or delegates named `file`, `column`, `frames` or `cleanupFailures`. These names remain available on ordinary classes.
 
 | Diagnostic | What to do |
 |---|---|
@@ -909,6 +913,8 @@ The first attempt fails before printing the missing value. Rescue stores it and 
 
 **Retry does not undo changes.** Keep a payment outside the block if only receipt delivery should repeat. `retry;` has no limit. `retry(3);` allows three **additional** attempts. On the fourth failure it propagates the last exception outward. Use a positive integer literal from 1 to 16777215. All handlers share the number of retries already used for this invocation. A fresh entry resets it. Retry targets the nearest enclosing rescue in the same function and cannot restart a caller's rescue.
 
+**Only a restart counts.** Suppose a receipt fails to send and `retry(1);` must leave a `use` block. If `release(nil)` fails, Zacscript raises that cleanup failure instead of sending the receipt again. If you handle it and explicitly retry again, you still have one attempt left. Zacscript never retries automatically after a failed release.
+
 Inside a loop, retry repeats the protected work in the current iteration. `next;` instead advances the nearest loop. These jumps and function returns discard the locals and handlers they leave behind, while preserving handlers that still enclose the destination.
 
 Rule references: **ERR-01, ERR-02, ERR-03, ERR-04**.
@@ -926,7 +932,8 @@ fun withdraw(account, amount) {
 `assert` checks its condition every time it runs. If the condition is true, nothing happens. If it is falsey (`false` or `nil`), the program stops at that line with a runtime error:
 
 ```text
-[line 2] Runtime error: Assertion failed: amount must be positive.
+AssertionError: Assertion failed: amount must be positive.
+  --> bank.zac:2:3
 ```
 
 Without a message, the error repeats the condition as written: `Assertion failed: amount <= account.balance.` The message must be a string literal. A failed assertion is an ordinary runtime error, so it shows call frames, ends a script with exit code 70, and `rescue` can handle it.
@@ -1008,7 +1015,8 @@ Rule reference: **TEST-02**.
 With every test passing, `-test` prints only the count, such as `3 passed.`, and exits with 0. A failed test shows its error, then a `FAIL` line with the test's line in the file:
 
 ```text
-[line 2] Runtime error: Assertion failed: fee(50) == 2.
+AssertionError: Assertion failed: fee(50) == 2.
+  --> bank.zac:2:5
 FAIL line 2: assert fee(50) == 2;
 2 passed, 1 failed.
 ```
@@ -1137,13 +1145,18 @@ Rule reference: **VAL-05**.
 
 Maps do not print their contents recursively, so printing a cycle does not recurse forever. There are no user-defined printing hooks.
 
-An unhandled runtime error writes its source line and message to stderr. Errors in nested calls also show named call frames, from the failing call back to the script. The CLI then adds:
+An unhandled exception writes its class, message and origin to stderr. Nested calls show named frames back to the script. Compile errors include the same location format. Lines and columns start at 1. Columns count Unicode code points. Each input must be smaller than 4 GiB. REPL inputs have names such as `<repl:1>`; functions retain their defining location. The terminal and `-debug` show source excerpts. Redirected stderr omits excerpts by default.
 
 ```text
-Runtime error while executing source.
+KeyError: Undefined map key.
+  --> orders.zac:2:10
+Stack trace:
+  price()  orders.zac:2:10
+  checkout()  orders.zac:5:10
+  script  orders.zac:7:1
 ```
 
-That line appears once per unhandled failed submission, not for handled errors, compile errors or file-I/O errors. The error details come **before** that line today. Older drafts proposed a different order; that proposed order is not implemented.
+`Caused by` identifies explicit wrapping, `While handling` identifies an automatic cause, and `Cleanup also failed` identifies a release failure. Handled exceptions remain quiet. Tools parsing stderr should use the class header and location instead of the former generic runtime footer. Exit codes are unchanged.
 
 These formatting and ordering details are observations of the current implementation, not claims that each was separately chosen as permanent language policy.
 

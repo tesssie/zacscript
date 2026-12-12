@@ -73,6 +73,7 @@ type Token struct {
 	Type   TokenType
 	Lexeme string // A source substring, or an error message for TokenError.
 	Line   int
+	sourceSpan
 }
 
 type scannerMode struct {
@@ -120,7 +121,9 @@ func (s *Scanner) ScanToken() Token {
 	}
 	if line, ok := s.skipWhitespace(); !ok {
 		s.modes = nil
-		return Token{Type: TokenError, Lexeme: "Unterminated block comment.", Line: line}
+		t := s.errorToken("Unterminated block comment.")
+		t.Line = line
+		return t
 	}
 	s.Start = s.Current
 	if s.isAtEnd() {
@@ -240,11 +243,13 @@ func (s *Scanner) match(expected byte) bool {
 }
 
 func (s *Scanner) makeToken(kind TokenType) Token {
-	return Token{Type: kind, Lexeme: s.Source[s.Start:s.Current], Line: s.Line}
+	return Token{Type: kind, Lexeme: s.Source[s.Start:s.Current], Line: s.Line, sourceSpan: sourceSpan{s.Start, s.Current}}
 }
 
 func (s *Scanner) errorToken(message string) Token {
-	return Token{Type: TokenError, Lexeme: message, Line: s.Line}
+	t := s.makeToken(TokenError)
+	t.Lexeme = message
+	return t
 }
 
 // skipWhitespace skips whitespace and comments. Block comments do not nest:
@@ -269,6 +274,7 @@ func (s *Scanner) skipWhitespace() (int, bool) {
 					s.docComments = append(s.docComments, docComment{line: s.Line, text: strings.TrimSpace(text)})
 				}
 			case '*':
+				s.Start = s.Current
 				opening := s.Line
 				s.Current += 2
 				for !(s.peek() == '*' && s.peekNext() == '/') {

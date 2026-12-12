@@ -169,8 +169,13 @@ func (vm *VM) visitRoots(visit func(Value)) {
 		} else {
 			instance := value.instance
 			visitRoot(Value{kind: classKind, class: instance.class})
-			if instance.failure != nil && instance.failure.cause != nil {
-				visitRoot(Value{kind: instanceKind, instance: instance.failure.cause})
+			if info := instance.failure; info != nil {
+				if info.cause != nil {
+					visitRoot(Value{kind: instanceKind, instance: info.cause})
+				}
+				for _, failure := range info.cleanup {
+					visitRoot(Value{kind: instanceKind, instance: failure})
+				}
 			}
 			table = &instance.fields
 		}

@@ -220,6 +220,7 @@ func (p *parser) rescueBody(handler, binding Token, catchAll, hasFamily bool) bo
 	// Bare raise and exhausted retry need the original even if the binding changes.
 	p.scopeDepth++
 	defer p.endScope(len(p.locals))
+	p.exits = append(p.exits, OpEndTry)
 	p.locals = append(p.locals, local{initialized: true, depth: p.scopeDepth})
 	if binding.Lexeme != "" && p.declareLocal(binding) {
 		p.chunk.Write(OpDup, binding.Line)
@@ -263,6 +264,8 @@ func (p *parser) rescueBody(handler, binding Token, catchAll, hasFamily bool) bo
 		p.declaration()
 	}
 	p.consume(TokenRightBrace, "Expect '}' after rescue block.")
+	p.exits = p.exits[:len(p.exits)-1]
+	p.chunk.Write(OpEndTry, handler.Line)
 	if p.lint != nil && warning != "" {
 		p.lint.warnings = append(p.lint.warnings, fmt.Sprintf("[line %d] Warning: %s", handler.Line, warning))
 	}
@@ -284,6 +287,7 @@ func (p *parser) raiseStatement() {
 		}
 	}
 	p.consume(TokenSemicolon, "Expect ';' after 'raise'.")
+	p.chunk.span = keyword.sourceSpan
 	p.chunk.Write(OpRaise, keyword.Line)
 }
 
@@ -308,8 +312,11 @@ func (p *parser) retryStatement() {
 		p.errorAt(keyword, "Cannot use 'retry' outside a rescue block.")
 		return
 	}
-	p.emitExits(p.rescue.handlerDepth, keyword.Line)
-	p.popLocals(p.rescue.localCount+1, keyword.Line)
+	p.chunk.span = keyword.sourceSpan
 	p.chunk.writeLongInstruction(OpRetry, limit, keyword.Line)
+	p.emitExits(p.rescue.handlerDepth, keyword.Line)
+	p.popLocals(p.rescue.localCount, keyword.Line)
+	// A failed release cancels the jump without consuming an attempt.
+	p.chunk.Write(OpCommitRetry, keyword.Line)
 	p.emitLoop(p.rescue.offset, keyword)
 }

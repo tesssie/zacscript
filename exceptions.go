@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -10,31 +11,60 @@ var builtinExceptions = map[string]bool{
 }
 
 type exceptionInfo struct {
-	message string
-	cause   *ObjInstance
-	trace   []traceEntry
-	fatal   bool
-	cleanup []string
+	message     string
+	cause       *ObjInstance
+	automatic   bool
+	usedAsCause bool
+	fatal       bool
+	trace       []traceEntry
+	cleanup     []*ObjInstance
 }
 
 type traceEntry struct {
-	line     int
+	source   *sourceFile
+	span     byteRange
+	line     int // Original bytecode line for err.line and err.stack.
 	function string
 }
 
-func (entry traceEntry) String() string {
-	name := entry.function
-	if name == "" {
-		name = "script"
-	} else {
-		name += "()"
+func (c *Chunk) traceSite(offset int) traceEntry {
+	site, _ := c.lineEntry(offset)
+	return traceEntry{source: c.source, span: site.span, line: site.Line}
+}
+
+func (entry traceEntry) label() string {
+	if entry.function == "" {
+		return "script"
 	}
-	return fmt.Sprintf("[line %d] in %s", entry.line, name)
+	return entry.function + "()"
+}
+
+func (entry sourceLocation) property(name, function string) Value {
+	switch name {
+	case "file":
+		if entry.file != "" {
+			return StringValue(entry.file)
+		}
+	case "line":
+		if entry.line > 0 {
+			return NumberValue(float64(entry.line))
+		}
+	case "column":
+		if entry.column > 0 {
+			return NumberValue(float64(entry.column))
+		}
+	case "function":
+		if function == "" {
+			return StringValue("script")
+		}
+		return StringValue(function)
+	}
+	return Value{}
 }
 
 func diagnosticField(name string) bool {
 	switch name {
-	case "kind", "message", "cause", "stack", "line", "function":
+	case "kind", "message", "cause", "cleanupFailures", "stack", "frames", "file", "line", "column", "function":
 		return true
 	}
 	return false
@@ -51,23 +81,36 @@ func (instance *ObjInstance) diagnostic(name string) Value {
 		if info.cause != nil {
 			return Value{kind: instanceKind, instance: info.cause}
 		}
-	case "stack":
+	case "cleanupFailures":
+		list := &ObjList{}
+		for _, failure := range info.cleanup {
+			list.items = append(list.items, Value{kind: instanceKind, instance: failure})
+		}
+		return Value{kind: listKind, list: list}
+	case "stack", "frames":
 		// Give callers their own list so edits cannot change a later rethrow.
 		list := &ObjList{}
 		for _, entry := range info.trace {
-			list.items = append(list.items, StringValue(entry.String()))
+			if name == "stack" {
+				list.items = append(list.items, StringValue(fmt.Sprintf("[line %d] in %s", entry.line, entry.label())))
+				continue
+			}
+			frame := &ObjInstance{class: ClassValue(StringValue("StackFrame").object).class}
+			loc := entry.source.resolve(entry.span, entry.line)
+			for _, field := range []string{"file", "line", "column", "function"} {
+				frame.fields.Set(StringValue(field), loc.property(field, entry.function))
+			}
+			list.items = append(list.items, Value{kind: instanceKind, instance: frame})
 		}
 		return Value{kind: listKind, list: list}
-	case "line", "function":
+	case "file", "line", "column", "function":
 		if len(info.trace) > 0 {
 			entry := info.trace[0]
-			if name == "line" {
-				return NumberValue(float64(entry.line))
+			loc := sourceLocation{line: entry.line}
+			if name == "file" || name == "column" {
+				loc = entry.source.resolve(entry.span, entry.line)
 			}
-			if entry.function == "" {
-				return StringValue("script")
-			}
-			return StringValue(entry.function)
+			return loc.property(name, entry.function)
 		}
 	}
 	return Value{}
@@ -81,8 +124,7 @@ func (vm *VM) captureTrace() []traceEntry {
 		if i == len(vm.frames)-1 {
 			ip = vm.IP
 		}
-		line, _ := frame.chunk.GetLine(ip - 1)
-		entry := traceEntry{line: line}
+		entry := frame.chunk.traceSite(ip - 1)
 		if frame.function != nil && frame.function.name != nil {
 			entry.function = frame.function.name.text
 		}
@@ -91,9 +133,59 @@ func (vm *VM) captureTrace() []traceEntry {
 	return trace
 }
 
+// Explicit causes may point back into cleanup. Walk both kinds of edge once.
+func (err *ObjInstance) anyFailure(match func(*ObjInstance) bool) bool {
+	seen := make(map[*ObjInstance]bool)
+	pending := []*ObjInstance{err}
+	for len(pending) > 0 {
+		last := len(pending) - 1
+		e := pending[last]
+		pending = pending[:last]
+		if seen[e] {
+			continue
+		}
+		if match(e) {
+			return true
+		}
+		seen[e] = true
+		if cause := e.failure.cause; cause != nil {
+			pending = append(pending, cause)
+		}
+		pending = append(pending, e.failure.cleanup...)
+	}
+	return false
+}
+
+func (vm *VM) linkRescue(err *ObjInstance) {
+	for i := len(vm.handlers) - 1; i >= 0; i-- {
+		h := vm.handlers[i]
+		// Cleanup failures already belong to the suspended error.
+		if h.resuming {
+			return
+		}
+		if !h.rescuing {
+			continue
+		}
+		original := vm.Stack[h.stackTop].instance
+		// An unraised exception can only be reachable as an explicit cause.
+		if err.failure.usedAsCause && original.anyFailure(func(e *ObjInstance) bool { return e == err }) {
+			return
+		}
+		err.failure.cause, err.failure.automatic = original, true
+		return
+	}
+}
+
 func (vm *VM) propagate(err *ObjInstance) bool {
 	if err.failure.trace == nil {
+		if err.failure.cause == nil {
+			vm.linkRescue(err)
+		}
 		err.failure.trace = vm.captureTrace()
+	}
+	// A cause may have acquired a fatal cleanup since the wrapper was created.
+	if vm.hadViolation && !err.failure.fatal && (err.failure.cause != nil || len(err.failure.cleanup) != 0) {
+		err.failure.fatal = err.anyFailure(func(e *ObjInstance) bool { return e.failure.fatal })
 	}
 	for i := len(vm.handlers) - 1; i >= 0; i-- {
 		h := vm.handlers[i]
@@ -101,8 +193,7 @@ func (vm *VM) propagate(err *ObjInstance) bool {
 			// A second failure escaped release. Keep the original identity and trace.
 			original := vm.Stack[h.stackTop].instance
 			if original != err {
-				original.failure.cleanup = append(original.failure.cleanup, fmt.Sprintf("%s: %s: %s", err.failure.trace[0], err.class.name.text, err.failure.message))
-				original.failure.cleanup = append(original.failure.cleanup, err.failure.cleanup...)
+				original.failure.cleanup = append(original.failure.cleanup, err)
 				original.failure.fatal = original.failure.fatal || err.failure.fatal
 			}
 			err = original
@@ -126,7 +217,8 @@ func (vm *VM) propagate(err *ObjInstance) bool {
 			reason := Value{kind: instanceKind, instance: err}
 			vm.push(reason)
 			if message := vm.callRelease(h, reason); message != "" {
-				err.failure.cleanup = append(err.failure.cleanup, message)
+				secondary := &ObjInstance{class: ClassValue(StringValue(vm.failureKind).object).class, failure: &exceptionInfo{message: message, trace: vm.captureTrace()}}
+				err.failure.cleanup = append(err.failure.cleanup, secondary)
 				continue
 			}
 			return true
@@ -151,7 +243,8 @@ func (vm *VM) propagate(err *ObjInstance) bool {
 			if h.stackTop > vm.StackTop || h.frames < 1 || h.frames > len(vm.frames) || clause.target < 0 || clause.target >= len(vm.frames[h.frames-1].chunk.Code) {
 				return false
 			}
-			vm.handlers = vm.handlers[:i]
+			vm.handlers = vm.handlers[:i+1]
+			vm.handlers[i] = errorHandler{rescuing: true, frames: h.frames, stackTop: h.stackTop}
 			clear(vm.frames[h.frames:])
 			vm.frames = vm.frames[:h.frames]
 			vm.truncateStack(h.stackTop)
@@ -161,24 +254,70 @@ func (vm *VM) propagate(err *ObjInstance) bool {
 			return true
 		}
 	}
-	err.failure.report("Runtime error")
-	for cause := err.failure.cause; cause != nil; cause = cause.failure.cause {
-		cause.failure.report("Caused by " + cause.class.name.text)
-	}
+	err.report(os.Stderr, vm.excerpts)
+	vm.reported = true
 	return false
 }
 
-func (info *exceptionInfo) report(label string) {
-	if len(info.trace) > 0 {
-		fmt.Fprintf(os.Stderr, "[line %d] ", info.trace[0].line)
-	}
-	fmt.Fprintf(os.Stderr, "%s: %s\n", label, info.message)
-	if len(info.trace) > 1 {
-		for _, entry := range info.trace {
-			fmt.Fprintln(os.Stderr, entry)
+func (err *ObjInstance) report(w io.Writer, excerpts bool) {
+	seen := make(map[*ObjInstance]bool)
+	var write func(*ObjInstance, []traceEntry, int)
+	write = func(e *ObjInstance, parent []traceEntry, depth int) {
+		if seen[e] {
+			fmt.Fprintf(w, "%s (already reported)\n", e.class.name.text)
+			return
+		}
+		seen[e] = true
+		info := e.failure
+		fmt.Fprintf(w, "%s: %s\n", e.class.name.text, info.message)
+		trace := info.trace
+		if len(trace) > 0 {
+			e := trace[0]
+			e.source.resolve(e.span, e.line).writeLocation(w, excerpts)
+		}
+		shared := 0
+		for shared < len(trace) && shared < len(parent) && trace[len(trace)-1-shared] == parent[len(parent)-1-shared] {
+			shared++
+		}
+		if len(trace) > 1 || shared > 0 {
+			fmt.Fprintln(w, "Stack trace:")
+			for _, entry := range trace[:len(trace)-shared] {
+				loc := entry.source.resolve(entry.span, entry.line)
+				switch {
+				case loc.file != "":
+					fmt.Fprintf(w, "  %s  %s:%d:%d\n", entry.label(), loc.file, loc.line, loc.column)
+				case entry.line > 0:
+					fmt.Fprintf(w, "  %s  [line %d]\n", entry.label(), entry.line)
+				default:
+					fmt.Fprintf(w, "  %s\n", entry.label())
+				}
+			}
+			if shared > 0 {
+				fmt.Fprintf(w, "  ... %d shared frame(s)\n", shared)
+			}
+		}
+		if depth >= 16 {
+			n := len(info.cleanup)
+			if info.cause != nil {
+				n++
+			}
+			if n > 0 {
+				fmt.Fprintf(w, "... %d related failure(s) omitted\n", n)
+			}
+			return
+		}
+		if info.cause != nil {
+			if info.automatic {
+				fmt.Fprintln(w, "While handling:")
+			} else {
+				fmt.Fprintln(w, "Caused by:")
+			}
+			write(info.cause, trace, depth+1)
+		}
+		for _, secondary := range info.cleanup {
+			fmt.Fprintln(w, "Cleanup also failed:")
+			write(secondary, trace, depth+1)
 		}
 	}
-	for _, message := range info.cleanup {
-		fmt.Fprintln(os.Stderr, "Cleanup failed:", message)
-	}
+	write(err, nil, 0)
 }

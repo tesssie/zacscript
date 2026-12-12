@@ -16,6 +16,8 @@ Use `rescue KeyError (err)` to handle a missing key without hiding invalid arith
 
 Use `exception family LookupFailure { KeyError, IndexError }` to share a list of rescue filters across functions. `rescue LookupFailure (err)` receives the original exception. See [exception families](docs/language-specification.md#exception-families).
 
+If recovery fails, `err.cause` keeps the previous exception. If cleanup fails during an error, `err.cleanupFailures` keeps each release failure on the original exception. Read `err.frames` for structured call sites. The CLI reports the exception class and `file:line:column`; use `-debug` to include source excerpts even when redirecting stderr. See [failure preservation](docs/adr/0019-preserve-failures-during-recovery-and-cleanup.md) and [source diagnostics](docs/adr/0020-source-aware-diagnostics-and-stack-traces.md).
+
 ```sh
 go run . -check -lint testdata/exceptions.zac  # compile without running
 go run . testdata/exceptions.zac               # run the receipt example
@@ -35,6 +37,8 @@ go test ./... -count=1
 go test -race ./... -count=1
 go vet ./...
 ```
+
+Run `go test -run '^$' -bench '^(BenchmarkExceptions|BenchmarkCompileSmoke)$' -benchmem` to measure exception handling and compilation separately. The runtime cases exclude compilation and construction of the existing cause chain.
 
 `main_test.go` builds the real interpreter and runs source programs through its CLI, checking standard output, diagnostics and exit codes. It covers expressions, scope, control flow, functions, recursion, classes, methods, forwarding with `delegate`, HashMaps and error recovery, including invalid programs and implementation limits. Other tests cover scanner tokens, bytecode encoding and execution, linting, hash-table behaviour and garbage collection. The race run checks the Go implementation for data races; it does not make a VM safe for concurrent interpreting callers.
 

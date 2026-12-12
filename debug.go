@@ -138,6 +138,8 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		fmt.Println("OP_RAISE")
 	case OpRetry:
 		return localInstruction("OP_RETRY", chunk, offset, 3)
+	case OpCommitRetry:
+		fmt.Println("OP_COMMIT_RETRY")
 	case OpEnterUse:
 		fmt.Println("OP_ENTER_USE")
 	case OpRegisterUse:

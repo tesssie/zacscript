@@ -71,17 +71,21 @@ const OpRetry byte = 62
 const OpEnterUse byte = 63
 const OpRegisterUse byte = 64
 const OpExitUse byte = 65
+const OpCommitRetry byte = 66
 
 const maxLongOperand = 0xFFFFFF
 
 type LineEntry struct {
 	Offset int
 	Line   int
+	span   byteRange
 }
 
 type Chunk struct {
 	Code       []byte
 	Lines      []LineEntry
+	source     *sourceFile
+	span       sourceSpan // Only operations that can fail or call need precise spans.
 	Constants  ValueArray
 	globals    *globalTable
 	delegates  []delegateSpec
@@ -102,30 +106,37 @@ func (c *Chunk) readOperand(offset, width int) (int, bool) {
 
 func (c *Chunk) Write(b byte, line int) {
 	last := len(c.Lines) - 1
-	if last < 0 || c.Lines[last].Line != line {
-		c.Lines = append(c.Lines, LineEntry{Offset: len(c.Code), Line: line})
+	span := byteRange{uint32(c.span.start), uint32(c.span.end)}
+	if last < 0 || c.Lines[last].Line != line || c.Lines[last].span != span {
+		c.Lines = append(c.Lines, LineEntry{Offset: len(c.Code), Line: line, span: span})
 	}
 	c.Code = append(c.Code, b)
 }
 
 // GetLine returns (0, false) when offset is outside the bytecode.
 func (c *Chunk) GetLine(offset int) (int, bool) {
+	entry, ok := c.lineEntry(offset)
+	return entry.Line, ok
+}
+
+func (c *Chunk) lineEntry(offset int) (LineEntry, bool) {
 	if offset < 0 || offset >= len(c.Code) {
-		return 0, false
+		return LineEntry{}, false
 	}
 	// Find the first range starting after offset, then take its predecessor.
 	index := sort.Search(len(c.Lines), func(i int) bool {
 		return c.Lines[i].Offset > offset
 	}) - 1
 	if index < 0 {
-		return 0, false
+		return LineEntry{}, false
 	}
-	return c.Lines[index].Line, true
+	return c.Lines[index], true
 }
 
 // truncate drops the code from offset on. The constant pool keeps its
 // entries, so values added while that code was compiled stay reachable.
 func (c *Chunk) truncate(offset int) {
+	c.span = sourceSpan{}
 	c.Code = c.Code[:offset]
 	for len(c.Lines) > 0 && c.Lines[len(c.Lines)-1].Offset >= offset {
 		c.Lines = c.Lines[:len(c.Lines)-1]
