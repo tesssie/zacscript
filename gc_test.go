@@ -475,7 +475,7 @@ func TestVMGCReleasesExitedScopes(t *testing.T) {
 		{"block", `{ var dead = "dis" + "card"; }`, InterpretOK},
 		{"function return", `fun gone() { var dead = "dis" + "card"; return; } gone(); var gone = nil;`, InterpretOK},
 		{"next", `for (var i = 0; i < 3; i = i + 1) { var dead = "dis" + "card"; next; }`, InterpretOK},
-		{"rescue", `begin { var dead = "dis" + "card"; missing; } rescue {}`, InterpretOK},
+		{"rescue", `begin { var dead = "dis" + "card"; missing; } rescue NameError { ignore; }`, InterpretOK},
 		{"retry", `var attempted = false;
 		 begin { var dead = "dis" + "card";
 		   if (!attempted) { attempted = true; missing; }

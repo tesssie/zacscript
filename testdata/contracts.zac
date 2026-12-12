@@ -1,0 +1,42 @@
+// Keep money in cents. A declined withdrawal is a normal outcome.
+class Account {
+    init(cents: num) {
+        ensure this.balance == cents;
+        this.balance = cents;
+    }
+
+    /// var a = Account(500); assert a.withdraw(125); assert a.balance == 375;
+    /// var a = Account(500); assert a.withdraw(500); assert a.balance == 0;
+    /// var a = Account(500); assert !a.withdraw(501); assert a.balance == 500;
+    /// var a = Account(500); assert !a.withdraw(-10); assert a.balance == 500;
+    withdraw(cents: num): bool {
+        ensure this.balance == old(this.balance) - (result ? cents : 0);
+        if (cents <= 0 or cents > this.balance) return false;
+        this.balance = this.balance - cents;
+        return true;
+    }
+}
+
+// An undo operation may have no history. Only call takeLast when it does.
+/// var xs = ["rename", "paste"]; assert takeLast(xs) == "paste"; assert xs == ["rename"];
+fun takeLast(xs: [str]): str {
+    require len(xs) > 0;
+    ensure len(xs) == old(len(xs)) - 1;
+    ensure result == old(xs[len(xs) - 1]);
+    return pop(xs);
+}
+
+/// assert undo([]) == nil;
+/// var xs = ["paste"]; assert undo(xs) == "paste"; assert undo(xs) == nil;
+fun undo(history: [str]): str? {
+    if (len(history) == 0) return nil;
+    return takeLast(history);
+}
+
+var wallet = Account(500);
+assert wallet.withdraw(125);
+assert !wallet.withdraw(400);
+print wallet.balance;  // 375
+var edits = ["rename", "paste"];
+print undo(edits);     // paste
+print edits;           // ["rename"]

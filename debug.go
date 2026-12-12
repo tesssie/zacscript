@@ -27,6 +27,16 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 		return constantInstruction("OP_CONSTANT_LONG", chunk, offset, 3)
 	case OpAssert:
 		return constantInstruction("OP_ASSERT", chunk, offset, 3)
+	case OpContract:
+		return constantInstruction("OP_CONTRACT", chunk, offset, 3)
+	case OpEndCapture:
+		fmt.Println("OP_END_CAPTURE")
+	case OpCheckContract:
+		fmt.Println("OP_CHECK_CONTRACT")
+	case OpCheckReturn:
+		fmt.Println("OP_CHECK_RETURN")
+	case OpFinishReturn:
+		fmt.Println("OP_FINISH_RETURN")
 	case OpList:
 		count, ok := chunk.readOperand(offset+1, 1)
 		index, typeOK := chunk.readOperand(offset+2, 3)
@@ -121,7 +131,13 @@ func DisassembleInstruction(chunk *Chunk, offset int) int {
 	case OpLoop:
 		return jumpInstruction("OP_LOOP", chunk, offset, -1)
 	case OpTry:
-		return jumpInstruction("OP_TRY", chunk, offset, 1)
+		return localInstruction("OP_TRY", chunk, offset, 3)
+	case OpException:
+		return localInstruction("OP_EXCEPTION", chunk, offset, 1)
+	case OpRaise:
+		fmt.Println("OP_RAISE")
+	case OpRetry:
+		return localInstruction("OP_RETRY", chunk, offset, 3)
 	case OpEndTry:
 		fmt.Println("OP_END_TRY")
 	case OpNegate:

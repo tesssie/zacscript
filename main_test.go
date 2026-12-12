@@ -115,7 +115,7 @@ func TestDelegationCLI(t *testing.T) {
 			class Empty { delegate engine: Engine; init() { return; } }
 			begin { Empty(); } rescue { print "unset at return"; }
 			class Leaked { delegate engine: Engine; init(fail) { leaked=this; if (fail) missing; } }
-			begin { Leaked(true); } rescue {}
+			begin { Leaked(true); } rescue NameError { ignore; }
 			begin { leaked.init(false); } rescue { print "direct init checks"; }
 			var init=leaked.init; begin { init(false); } rescue { print "saved init checks"; }
 			class Repair { delegate engine: Engine; init() {
@@ -273,6 +273,12 @@ func TestCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	failedAssert := filepath.Join(dir, "failed-assert.zac")
+	brokenContract := filepath.Join(dir, "broken-contract.zac")
+	if err := os.WriteFile(brokenContract, []byte(`/// assert wrong(3) == 3;
+fun wrong(n) { ensure result > n; return n; }
+print wrong(3);`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(failedAssert, []byte("var balance = 5;\nassert balance >=\n  10;\nprint 99;\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +625,7 @@ xs[-1];
 		{"retry targets the nearest rescue inside a for loop", nil, "for (var i = 0; i < 2; i = i + 1) { var fixed = false; begin { print i; begin { if (!fixed) print missing; } rescue { fixed = true; retry; } } rescue { print 99; } }\n", 0, "> 0\n1\n> \n", ""},
 		{"next removes exited handlers and keeps enclosing handlers", nil, "begin { for (var i = 0; i < 2; i = i + 1) { begin { var x = i; next; } rescue { print 99; } } print missing; } rescue { print 4; }\n", 0, "> 4\n> \n", ""},
 		{"retry exits a nested protected region", nil, "var fixed = false; begin { if (!fixed) print missing; } rescue { begin { fixed = true; retry; } rescue { print 99; } }\nprint missing;\n", 0, "> > > \n", "[line 1] Runtime error: Undefined variable 'missing'."},
-		{"retry requires a rescue block", nil, "begin { retry; } rescue {}\n", 0, "> > \n", "Cannot use 'retry' outside a rescue block."},
+		{"retry requires a rescue block", nil, "begin { retry; } rescue NameError { ignore; }\n", 0, "> > \n", "Cannot use 'retry' outside a rescue block."},
 		{"switch evaluates its value once and stops at the first match", nil, "var n = 0; switch (n = n + 1) { case n = 2: print 99; case 1: print n; case n = 3: print 99; default: print 99; } print n;\n", 0, "> 2\n2\n> \n", ""},
 		{"switch default, no match, and empty case", nil, "switch (nil) { case false: print 99; default: print 1; } switch (2) { case 1: print 99; } switch (3) { case 3: default: print 99; } switch (4) {} print 2;\n", 0, "> 1\n2\n> \n", ""},
 		{"nested switches preserve local slots", nil, "{ var x = 7; switch (x) { case 7: { var y = 8; switch (y) { case 8: { var z = 9; print x + y + z; } } print y; } } var y = 10; print y; }\n", 0, "> 24\n8\n10\n> \n", ""},
@@ -688,7 +694,16 @@ xs[-1];
 			"[line 9] Error at ';': Expect expression.\nFAIL line 9: assert nosuch(;\n"},
 		{"-test reports compile errors in skipped lines", []string{"-test", brokenDocTests}, "", 65, "", "[line 3] Error at 'print': Expect ';' after variable declaration.\n"},
 		{"-test on a file without tests", []string{"-test", comments}, "", 0, "0 passed.\n", ""},
-		{"-test needs a file", []string{"-test"}, "", 64, "", "Usage: zacscript [-trace] [-lint] [path]\n       zacscript -test [-trace] path\n"},
+		{"-test needs a file", []string{"-test"}, "", 64, "", "zacscript -test [-trace] [-contracts=true|false] path\n"},
+		{"contracts default off", []string{brokenContract}, "", 0, "3\n", ""},
+		{"contracts enabled", []string{"-contracts", brokenContract}, "", 70, "", "[line 2] Runtime error: Contract violation: ensure result > n. Condition was false.\n[line 2] in wrong()\n[line 3] in script\n"},
+		{"debug checks contracts", []string{"-debug", brokenContract}, "", 70, "", "Runtime error: Contract violation: ensure result > n"},
+		{"debug override", []string{"-contracts=false", "-debug", brokenContract}, "", 0, "3\n", ""},
+		{"doc tests check contracts", []string{"-test", brokenContract}, "", 1, "0 passed, 1 failed.\n", "Runtime error: Contract violation: ensure result > n"},
+		{"doc tests override", []string{"-test", "-contracts=false", brokenContract}, "", 0, "1 passed.\n", ""},
+		{"contract examples", []string{"-test", "testdata/contracts.zac"}, "", 0, "7 passed.\n", ""},
+		{"require before old", []string{"-contracts"}, "fun f(xs) { require len(xs) > 0; ensure result == old(xs[0]); print 99; } begin { f([]); } rescue { print 42; }\nprint 7;\n", 0, "> > 7\n> \n", "Runtime error: Contract violation: require len(xs) > 0"},
+		{"old error cannot be rescued", []string{"-contracts"}, "fun f(xs) { ensure result == old(xs[0]); } begin { f([]); } rescue { print 42; }\n", 0, "> > \n", "Runtime error: Contract violation: ensure result == old(xs[0]). List index 0 is out of range"},
 		{"types: mismatches between known types are compile errors", []string{typeErrors}, "", 65, "", "" +
 			"[line 3] Error at 'count': count is num, so it cannot hold str.\n" +
 			"[line 4] Error at '\"ten\"': fee expects amount to be num, got str.\n" +
@@ -738,7 +753,7 @@ xs[-1];
 		{"trailing input", nil, "1 2\n", 0, "> > \n", "[line 1] Error at '2': Expect end of expression.\n"},
 		{"missing file", []string{filepath.Join(dir, "missing.zac")}, "", 74, "", "Could not read file"},
 		{"directory is not a script", []string{dir}, "", 74, "", "Could not read file"},
-		{"too many paths", []string{script, script}, "", 64, "", "Usage: zacscript [-trace] [-lint] [path]\n"},
+		{"too many paths", []string{script, script}, "", 64, "", "Usage: zacscript [-trace] [-lint] [-debug] [-contracts=true|false] [path]\n"},
 		{"unknown flag", []string{"-unknown"}, "", 64, "", "flag provided but not defined"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

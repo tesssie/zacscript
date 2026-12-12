@@ -4,6 +4,22 @@ The current interpreter supports user-defined functions, calls, recursion, retur
 
 The [language guide](docs/language-specification.md) explains the current rules through small Zacscript examples and expected output. It also covers deliberate differences from Lox and unsupported features. Precise limits and test references appear at the end; rule identifiers support future test mapping, not a claim of complete coverage.
 
+## Optional function contracts
+
+Use `require` to check a caller's promise and `ensure` to check the result or a change in state. Contracts run with `-debug`, `-contracts` or `-test`. Normal runs omit them. An explicit `-contracts=false` overrides the defaults without disabling `assert` or runtime safety checks.
+
+Try the [withdrawal and undo examples](testdata/contracts.zac) with `go run . -debug testdata/contracts.zac` or run their tests with `go run . -test testdata/contracts.zac`. See [function contracts](docs/language-specification.md#function-contracts) for `old`, `result` and when to use an ordinary `if`.
+
+## Structured exceptions
+
+Use `rescue KeyError (err)` to handle a missing key without hiding invalid arithmetic. `raise;` preserves the original trace, `retry(2);` allows two more attempts and `ignore;` explicitly accepts a named failure. Empty rescues are now compile errors. See the [migration rules and examples](docs/language-specification.md#handle-only-the-failures-you-understand).
+
+```sh
+go run . -check -lint testdata/exceptions.zac  # compile without running
+go run . testdata/exceptions.zac               # run the receipt example
+go run . -test testdata/exceptions.zac         # run its assertions
+```
+
 ## Testing the current language
 
 Use Go 1.27 or newer and run these commands from the repository root:

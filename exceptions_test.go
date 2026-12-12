@@ -1,0 +1,257 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestExceptionsCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	binary, script := filepath.Join(dir, "zacscript"), filepath.Join(dir, "exceptions.zac")
+	if output, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	run := func(t *testing.T, source string, status int, flags ...string) (string, string) {
+		t.Helper()
+		if err := os.WriteFile(script, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, binary, append(flags, script)...)
+		var out, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &stderr
+		cmd.Run()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != status {
+			t.Fatalf("flags=%v want exit=%d; got state=%v stdout=%q stderr=%q", flags, status, cmd.ProcessState, out.String(), stderr.String())
+		}
+		return out.String(), stderr.String()
+	}
+
+	for _, test := range []struct{ name, source, output string }{
+		{"class identity and handler scope", `
+			exception Missing { init(key) { this.key=key; } describe() { return this.key; } }
+			exception Other { init(key) { this.key=key; } describe() { return this.key; } }
+			{ var err="outer";
+			  begin { var err="book"; raise Missing(err); }
+			  rescue Other { print "wrong"; }
+			  rescue Missing (err) { print err.kind; print err.message; print err.describe(); print err.cause; }
+			  rescue (err) { print "fallback"; }
+			  print err;
+			}`, "Missing\nMissing\nbook\nnil\nouter\n"},
+		{"named ignore continues once and never swallows another failure", `
+			exception Absent;
+			begin { raise Absent("gone"); } rescue KeyError, Absent { /* expected */ ignore; }
+			print "continued";
+			begin { begin { missing; } rescue Absent { ignore; } }
+			rescue NameError (err) { print err.kind; }`, "continued\nNameError\n"},
+		{"builtins and dynamic raise", `
+			fun price(m,k) { return m[k]*2; }
+			var m=HashMap(); m["book"]="bad";
+			begin { price(m,"missing"); } rescue KeyError (e) { print e.kind; }
+			begin { price(m,"book"); } rescue KeyError { print 0; } rescue TypeError (e) { print e.kind; }
+			begin { pop([]); } rescue IndexError (e) { print e.kind; }
+			begin { assert false; } rescue AssertionError (e) { print e.kind; }
+			class Box {}
+			begin { Box().missing; } rescue PropertyError (e) { print e.kind; }
+			class Owner { delegate box: Box; init() {} }
+			begin { Owner(); } rescue TypeError (e) { print e.kind; }
+			fun fail(x) { raise x; }
+			var fake=Box(); fake.message="not an exception";
+			begin { fail(fake); } rescue TypeError (e) { print e.kind; }`,
+			"KeyError\nTypeError\nIndexError\nAssertionError\nPropertyError\nTypeError\nTypeError\n"},
+		{"rethrow shields outage from fallback and preserves origin", `exception Offline;
+fun fetch() { raise Offline("down"); }
+fun load() {
+    begin { fetch(); } rescue Offline { raise; } rescue (err) { print "rejected"; }
+}
+var original;
+begin {
+    begin { load(); } rescue (err) { original=err; print err.message; raise err; }
+} rescue Offline (e) { print e==original; print e.function; print e.line; }`, "down\ntrue\nfetch\n2\n"},
+		{"nested rescue restores current exception", `
+			begin {
+			    begin { missing; } rescue (err) {
+			        begin { assert false; } rescue AssertionError { ignore; }
+			        raise;
+			    }
+			} rescue NameError (err) { print err.kind; }`, "NameError\n"},
+		{"wrapper bypasses siblings and filters never match causes", `exception Failed;
+fun fetch() { missing; }
+fun load() {
+    begin { fetch(); } rescue NameError (err) { raise Failed("row", err); }
+    rescue { print "sibling"; }
+}
+begin { load(); }
+rescue NameError { print "cause matched"; }
+rescue KeyError, Failed (e) {
+    print e.message; print e.function; print e.line;
+    print e.cause.kind; print e.cause.function; print e.cause.line;
+}`, "row\nload\n4\nNameError\nfetch\n2\n"},
+		{"last attempt succeeds and each loop resets the budget", `
+			exception Timeout;
+			var charges=0; var deliveries=0;
+			for (var i=0; i<2; i=i+1) {
+			    charges=charges+1; var attempts=0;
+			    begin {
+			        deliveries=deliveries+1; attempts=attempts+1;
+			        if (attempts<4) raise Timeout("wait");
+			    } rescue Timeout (err) { retry(3); }
+			}
+			print charges; print deliveries;`, "2\n8\n"},
+		{"shared retry budget propagates last failure past siblings", `
+			exception First; exception Last; var attempts=0;
+			begin {
+			    begin {
+			        attempts=attempts+1;
+			        if (attempts==1) raise First("first");
+			        if (attempts<5) raise Last("last");
+			    } rescue First { retry(2); } rescue Last { retry(2); } rescue { print "sibling"; }
+			} rescue Last (err) { print err.message; }
+			print attempts;`, "last\n3\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, contracts := range []string{"-contracts=false", "-contracts=true"} {
+				out, stderr := run(t, test.source, 0, contracts)
+				if out != test.output || stderr != "" {
+					t.Errorf("%s want stdout=%q; got stdout=%q stderr=%q", contracts, test.output, out, stderr)
+				}
+			}
+		})
+	}
+
+	t.Run("stack is innermost first", func(t *testing.T) {
+		out, stderr := run(t, `fun inner() { missing; }
+fun outer() { inner(); }
+begin { outer(); } rescue (e) { print e.stack[0]; print e.stack[1]; }`, 0)
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if stderr != "" || len(lines) != 2 || !strings.Contains(lines[0], "inner") || !strings.Contains(lines[0], "1") || !strings.Contains(lines[1], "outer") || !strings.Contains(lines[1], "2") {
+			t.Fatalf("stdout=%q stderr=%q", out, stderr)
+		}
+	})
+	t.Run("unhandled cause chain reported once", func(t *testing.T) {
+		out, stderr := run(t, `exception Failed;
+fun fetch() { missing; }
+begin { fetch(); } rescue (err) { raise Failed("import failed", err); }`, 70)
+		if out != "" || strings.Count(stderr, "Runtime error:") != 1 || strings.Count(stderr, "import failed") != 1 || strings.Count(stderr, "Undefined variable 'missing'.") != 1 || !strings.Contains(stderr, "fetch") {
+			t.Fatalf("stdout=%q stderr=%q", out, stderr)
+		}
+	})
+	t.Run("trace executes recovery", func(t *testing.T) {
+		out, stderr := run(t, `exception Lost; begin { raise Lost("gone"); } rescue Lost (e) { print e.message; }`, 0, "-trace")
+		if stderr != "" || !strings.Contains(out, "OP_TRY") || !strings.Contains(out, "\ngone\n") || !strings.Contains(out, "OP_HALT") {
+			t.Fatalf("stdout=%q stderr=%q", out, stderr)
+		}
+	})
+	t.Run("doc tests load exception declarations without running script", func(t *testing.T) {
+		out, stderr := run(t, `exception Offline;
+exception Missing { init(key) { this.key=key; } }
+fun lookup() { begin { raise Offline("down"); } rescue Offline (e) { return e.message; } }
+raise Offline("must not run");
+/// assert lookup()=="down";
+/// assert Missing("book").key=="book";`, 0, "-test")
+		if out != "2 passed.\n" || stderr != "" {
+			t.Fatalf("stdout=%q stderr=%q", out, stderr)
+		}
+	})
+
+	for _, test := range []struct{ name, source, code string }{
+		{"empty", `begin {} rescue {}`, "EH001"},
+		{"comment only", `begin {} rescue KeyError { /* intentional */ }`, "EH001"},
+		{"bare rethrow", `begin {} rescue KeyError { /* unchanged */ raise; }`, "EH004"},
+		{"bound rethrow", `begin {} rescue (err) { raise err; }`, "EH004"},
+		{"group rethrow", `begin {} rescue KeyError { raise; } rescue (err) { raise err; }`, "EH004"},
+		{"ignore catch all", `begin {} rescue { ignore; }`, "EH005"},
+		{"ignore bound catch all", `begin {} rescue (err) { ignore; }`, "EH005"},
+		{"ignore after work", `begin {} rescue KeyError (err) { print err; ignore; }`, "EH005"},
+		{"ignore before work", `begin {} rescue KeyError { ignore; print 1; }`, "EH005"},
+		{"nested ignore", `begin {} rescue KeyError { { ignore; } }`, "EH005"},
+		{"outside ignore", `ignore;`, "EH005"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, flags := range [][]string{{}, {"-lint", "-contracts"}, {"-check", "-lint", "-contracts=false"}} {
+				out, stderr := run(t, "print 42;\n"+test.source, 65, flags...)
+				if out != "" || !strings.Contains(stderr, "[line 2] Error") || strings.Count(stderr, test.code) != 1 || strings.Contains(stderr, "Warning:") {
+					t.Errorf("flags=%v want one %s; got stdout=%q stderr=%q", flags, test.code, out, stderr)
+				}
+			}
+		})
+	}
+	t.Run("check and lint are independent", func(t *testing.T) {
+		const source = `fun fallback() { begin { return 1; } rescue { return 0; } }
+fun worker() { begin { return 2; } rescue KeyError { retry; } }
+fun bounded() { begin { return 3; } rescue KeyError { retry(1); } }
+fun named() { begin { return 4; } rescue KeyError { return 0; } }
+fun log() { begin { return 5; } rescue (err) { print err; raise; } }
+print fallback()+worker()+bounded()+named()+log();`
+		for _, tc := range []struct {
+			flags  []string
+			output string
+			lint   bool
+		}{{nil, "15\n", false}, {[]string{"-lint"}, "15\n", true}, {[]string{"-check"}, "", false}, {[]string{"-check", "-lint"}, "", true}} {
+			out, stderr := run(t, source, 0, tc.flags...)
+			if out != tc.output || (!tc.lint && stderr != "") || (tc.lint && (strings.Count(stderr, "Warning:") != 2 || !strings.Contains(stderr, "[line 1] Warning: EH002") || !strings.Contains(stderr, "[line 2] Warning: EH003"))) {
+				t.Errorf("flags=%v stdout=%q stderr=%q", tc.flags, out, stderr)
+			}
+			if got, err := os.ReadFile(script); err != nil || string(got) != source {
+				t.Fatalf("flags=%v changed input: %v", tc.flags, err)
+			}
+		}
+	})
+}
+
+func TestExceptionValidation(t *testing.T) {
+	for _, source := range []string{
+		`begin {} rescue KeyErro { ignore; }`,
+		`begin {} rescue Late { ignore; } exception Late;`,
+		`class Normal {} begin {} rescue Normal { ignore; }`,
+		`begin {} rescue KeyError, KeyError { ignore; }`,
+		`begin {} rescue KeyError { ignore; } rescue KeyError { ignore; }`,
+		`begin {} rescue (e) { print e; } rescue KeyError { ignore; }`,
+		`exception Lost; Lost=nil;`,
+		`{ exception Local; }`,
+		`raise "bad";`,
+		`class Normal {} raise Normal();`,
+		`raise;`,
+		`begin {} rescue { fun nested() { raise; } }`,
+		`begin {} rescue { retry(0); }`,
+		`begin {} rescue { retry(-1); }`,
+		`begin {} rescue { retry(1.5); }`,
+		`var n=2; begin {} rescue { retry(n); }`,
+	} {
+		var vm VM
+		if got := vm.Interpret(source); got != InterpretCompileError {
+			t.Errorf("expected compile error, got %v for %s", got, source)
+		}
+	}
+}
+
+func TestExceptionGC(t *testing.T) {
+	withCollectors(t, func(t *testing.T, vm *VM) {
+		vm.stressGC = true
+		for _, source := range []string{
+			`exception Lost; exception Wrapped; var saved;`,
+			`fun fetch() { raise Lost("go"+"ne"); }
+			 begin {
+			     begin { fetch(); } rescue (e) { raise Wrapped("con"+"text", e); }
+			 } rescue Wrapped (e) { saved=e; }
+			 var fetch=nil;`,
+			``,
+			`begin { raise saved; } rescue Wrapped (e) {
+			     assert e.message=="context"; assert e.cause.message=="gone";
+			     assert e.cause.function=="fetch"; assert len(e.cause.stack)>0;
+			 }`,
+		} {
+			if got := vm.Interpret(source); got != InterpretOK {
+				t.Fatalf("Interpret = %v for %s", got, source)
+			}
+			vm.collectGarbage()
+		}
+	})
+}

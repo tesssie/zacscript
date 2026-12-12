@@ -58,8 +58,16 @@ const OpDelegateLong byte = 49
 const OpEndClass byte = 50
 const OpAssert byte = 51
 const OpCheckType byte = 52
-const OpList byte = 53    // count (1 byte), item type (3-byte index into typeChecks)
-const OpForEach byte = 54 // list slot (3 bytes), exit jump (2 bytes)
+const OpList byte = 53     // count (1 byte), item type (3-byte index into typeChecks)
+const OpForEach byte = 54  // list slot (3 bytes), exit jump (2 bytes)
+const OpContract byte = 55 // diagnostic constant for a clause or old capture
+const OpEndCapture byte = 56
+const OpCheckContract byte = 57
+const OpCheckReturn byte = 58
+const OpFinishReturn byte = 59
+const OpException byte = 60
+const OpRaise byte = 61
+const OpRetry byte = 62
 
 const maxLongOperand = 0xFFFFFF
 
@@ -74,7 +82,8 @@ type Chunk struct {
 	Constants  ValueArray
 	globals    *globalTable
 	delegates  []delegateSpec
-	typeChecks []typedName // Operands of OP_CHECK_TYPE.
+	typeChecks []typedName      // Operands of OP_CHECK_TYPE.
+	rescues    [][]rescueClause // Ordered filters and absolute targets for each OP_TRY.
 }
 
 func (c *Chunk) readOperand(offset, width int) (int, bool) {

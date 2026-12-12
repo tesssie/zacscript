@@ -43,6 +43,8 @@ type parser struct {
 	pendingConstants map[string]Value
 	// Global names this input defines with var, fun or class.
 	definedGlobals map[string]bool
+	exceptions     map[string]bool
+	globalUses     map[string]bool
 	// exprType is the type of the expression compiled last (ADR 0011).
 	exprType staticType
 	// expected is the type of the place the next expression is stored in.
@@ -57,7 +59,9 @@ type parser struct {
 	// className is the class whose body is being compiled, for this's type.
 	className string
 	// Delegate fields of classes declared in this input, by class name.
-	classDelegates map[string][]delegateSpec
+	classDelegates  map[string][]delegateSpec
+	contractQueries map[string]Token
+	reboundQueries  map[string]bool
 }
 
 // Function-local state must not leak across nested declarations. Scanner and
@@ -72,6 +76,8 @@ type functionCompiler struct {
 	rescue       *jumpTarget
 	handlerDepth int
 	initializer  bool
+	contracts    *functionContracts
+	clause       string // require, ensure or old while parsing an observation
 	// Constants have no stack slot, so they live apart from locals.
 	constants []namedConstant
 }
@@ -142,6 +148,7 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	defer func() { vm.compiling = nil }()
 	p := parser{functionCompiler: &functionCompiler{chunk: chunk}, scanner: NewScanner(source), vm: vm, lint: lint,
 		knownClasses: make(map[string]*ObjClass), pendingConstants: make(map[string]Value), definedGlobals: make(map[string]bool),
+		exceptions: make(map[string]bool), globalUses: make(map[string]bool),
 		pendingGlobalTypes: make(map[string]staticType), mixedGlobals: make(map[string]bool), classDelegates: make(map[string][]delegateSpec)}
 	p.advance()
 	if p.current.Type == TokenEOF {
@@ -150,7 +157,7 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	}
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenConst, TokenAssert, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenConst, TokenAssert, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry, TokenException, TokenRaise, TokenIgnore:
 	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
@@ -175,6 +182,11 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 }
 
 func (p *parser) finish(opcode byte) bool {
+	for name, token := range p.contractQueries {
+		if _, constant := p.pendingConstants[name]; constant || p.definedGlobals[name] || p.reboundQueries[name] {
+			p.ruleError(token, "Contract query '"+name+"' must be the built-in function.")
+		}
+	}
 	if p.hadError {
 		return false
 	}
@@ -197,11 +209,11 @@ func (p *parser) finish(opcode byte) bool {
 }
 
 func (p *parser) declaration() {
-	// Under -test, top-level code other than fun, class and const is still
+	// Under -test, top-level code other than fun, class, exception and const is still
 	// compiled, so its errors are reported, and then its bytecode is dropped.
 	if p.vm.declarationsOnly && p.function == nil && p.scopeDepth == 0 {
 		switch p.current.Type {
-		case TokenFun, TokenClass, TokenConst:
+		case TokenFun, TokenClass, TokenConst, TokenException:
 		default:
 			start := len(p.chunk.Code)
 			defer p.chunk.truncate(start)
@@ -209,8 +221,8 @@ func (p *parser) declaration() {
 	}
 	if p.match(TokenFun) {
 		p.funDeclaration()
-	} else if p.match(TokenClass) {
-		p.classDeclaration()
+	} else if p.match(TokenClass) || p.match(TokenException) {
+		p.classDeclaration(p.previous.Type == TokenException)
 	} else if p.match(TokenVar) {
 		p.varDeclaration()
 	} else if p.match(TokenConst) {
@@ -304,9 +316,13 @@ func (p *parser) functionBody(name Token, method bool) *signature {
 	function.result = sig.result
 	p.consume(TokenLeftBrace, "Expect '{' before function body.")
 	if !p.panicMode {
+		p.contractSection()
 		p.blockContents()
 	}
 	p.emitReturn(p.previous.Line)
+	if p.contracts != nil {
+		p.finishContracts()
+	}
 	return sig
 }
 
@@ -389,7 +405,7 @@ func (p *parser) emitReturn(line int) {
 	} else {
 		p.chunk.Write(OpNil, line)
 	}
-	p.chunk.Write(OpReturn, line)
+	p.returnValue(line)
 }
 
 func (p *parser) returnStatement() {
@@ -414,7 +430,7 @@ func (p *parser) returnStatement() {
 		p.consume(TokenSemicolon, "Expect ';' after return value.")
 	}
 	if !p.panicMode {
-		p.chunk.Write(OpReturn, keyword.Line)
+		p.returnValue(keyword.Line)
 	}
 }
 
@@ -509,6 +525,9 @@ func (p *parser) constDeclaration() {
 // constant. Code compiled earlier refers to a global binding by ID, and a
 // constant has none, so a name any earlier code used is off limits.
 func (p *parser) globalConstantConflict(name string) string {
+	if p.exceptionName(name) {
+		return "Cannot redeclare exception '" + name + "'."
+	}
 	if _, ok := p.globalConstant(name); ok {
 		return "Cannot redeclare constant '" + name + "'."
 	}
@@ -661,12 +680,22 @@ func (p *parser) defineVariable(name Token) {
 	}
 }
 
-func (p *parser) classDeclaration() {
+func (p *parser) classDeclaration(exception bool) {
 	p.consume(TokenIdentifier, "Expect class name.")
 	if p.panicMode {
 		return
 	}
 	name := p.previous
+	if exception {
+		if p.scopeDepth != 0 {
+			p.errorAt(name, "Declare exceptions at top level.")
+			return
+		}
+		id, used := p.vm.globals.ids[name.Lexeme]
+		if p.globalUses[name.Lexeme] || used && p.vm.globals.bindings[id].defined {
+			p.ruleError(name, "Declare the exception before use and only once.")
+		}
+	}
 	if p.scopeDepth > 0 && !p.declareLocal(name) {
 		return
 	}
@@ -674,8 +703,23 @@ func (p *parser) classDeclaration() {
 	if p.panicMode {
 		return
 	}
+	short := exception && p.match(TokenSemicolon)
+	if exception {
+		p.chunk.Write(OpException, name.Line)
+		if short {
+			p.chunk.Write(1, name.Line)
+		} else {
+			p.chunk.Write(0, name.Line)
+		}
+	}
 	p.defineVariable(name)
 	p.setVariableType(name, staticType{kind: typeClass, name: name.Lexeme})
+	if exception {
+		p.exceptions[name.Lexeme] = true
+	}
+	if short {
+		return
+	}
 	enclosingClass := p.className
 	p.className = name.Lexeme
 	defer func() { p.className = enclosingClass }()
@@ -694,6 +738,9 @@ func (p *parser) classDeclaration() {
 	for !p.panicMode && p.current.Type != TokenRightBrace && p.current.Type != TokenEOF {
 		if p.match(TokenDelegate) {
 			spec := p.delegateDeclaration(name)
+			if exception && diagnosticField(spec.field) {
+				p.ruleError(name, "Reserved exception property.")
+			}
 			target := p.knownClasses[spec.typeName]
 			if known && target != nil {
 				for _, method := range spec.methods {
@@ -725,6 +772,9 @@ func (p *parser) classDeclaration() {
 			break
 		}
 		method := p.previous
+		if exception && diagnosticField(method.Lexeme) {
+			p.ruleError(method, "Reserved exception property.")
+		}
 		methods[method.Lexeme] = true
 		shape.methods.Set(StringValue(method.Lexeme), Value{})
 		p.functionBody(method, true)
@@ -873,7 +923,21 @@ func (p *parser) synchronize() {
 }
 
 func (p *parser) statement() {
+	if p.startsContract() {
+		p.errorAt(p.current, "Write contracts at the start of a function or method.")
+		p.advance()
+		return
+	}
 	switch p.current.Type {
+	case TokenRaise:
+		p.advance()
+		p.raiseStatement()
+		return
+	case TokenIgnore:
+		p.advance()
+		p.ruleError(p.previous, "EH005: Use 'ignore;' alone in a named rescue.")
+		p.consume(TokenSemicolon, "Expect ';' after 'ignore'.")
+		return
 	case TokenReturn:
 		p.advance()
 		p.returnStatement()
@@ -1065,45 +1129,6 @@ func (p *parser) nextStatement() {
 		return
 	}
 	p.jumpBackTo(*p.loop, keyword)
-}
-
-func (p *parser) beginStatement() {
-	keyword := p.previous
-	p.consume(TokenLeftBrace, "Expect '{' after 'begin'.")
-	if p.panicMode {
-		return
-	}
-	target := jumpTarget{offset: len(p.chunk.Code), localCount: len(p.locals), handlerDepth: p.handlerDepth}
-	handler := p.emitJump(OpTry, keyword.Line)
-	p.handlerDepth++
-	p.block()
-	p.handlerDepth--
-	p.consume(TokenRescue, "Expect 'rescue' after the begin block.")
-	p.consume(TokenLeftBrace, "Expect '{' after 'rescue'.")
-	if p.panicMode {
-		return
-	}
-	p.chunk.Write(OpEndTry, keyword.Line)
-	end := p.emitJump(OpJump, keyword.Line)
-	p.patchJump(handler, keyword)
-	outer := p.rescue
-	p.rescue = &target
-	p.block()
-	p.rescue = outer
-	p.patchJump(end, keyword)
-}
-
-func (p *parser) retryStatement() {
-	keyword := p.previous
-	p.consume(TokenSemicolon, "Expect ';' after 'retry'.")
-	if p.panicMode {
-		return
-	}
-	if p.rescue == nil {
-		p.errorAt(keyword, "Cannot use 'retry' outside a rescue block.")
-		return
-	}
-	p.jumpBackTo(*p.rescue, keyword)
 }
 
 func (p *parser) jumpBackTo(target jumpTarget, keyword Token) {
@@ -1329,7 +1354,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	p.exprType = staticType{}
 	expected := p.expected
 	p.expected = staticType{}
-	canAssign := minimum == precAssignment
+	canAssign := minimum == precAssignment && p.clause == ""
 	if p.previous.Type == TokenIdentifier {
 		p.variable(canAssign)
 	} else if p.previous.Type == TokenLeftBracket {
@@ -1354,6 +1379,10 @@ func (p *parser) parsePrecedence(minimum precedence) {
 		if rule.precedence < minimum {
 			break
 		}
+		if p.clause != "" && p.current.Type == TokenLeftParen {
+			p.errorAt(p.current, "Contracts can call only built-in len and has.")
+			return
+		}
 		p.advance()
 		switch p.previous.Type {
 		case TokenDot:
@@ -1364,12 +1393,18 @@ func (p *parser) parsePrecedence(minimum precedence) {
 			rule.infix(p)
 		}
 	}
+	if p.clause != "" && p.current.Type == TokenEqual {
+		p.errorAt(p.current, "Cannot assign in a contract.")
+	}
 	if canAssign && !p.panicMode && p.match(TokenEqual) {
 		p.errorAt(p.previous, "Invalid assignment target.")
 	}
 }
 
 func (p *parser) variable(canAssign bool) {
+	if p.clause != "" && p.contractVariable(p.previous) {
+		return
+	}
 	p.namedVariable(p.previous, canAssign)
 }
 
@@ -1466,6 +1501,10 @@ func (p *parser) resolveLocal(name Token) int {
 }
 
 func (p *parser) emitGlobal(opcode byte, name Token) {
+	if opcode != OpGetGlobal && p.exceptionName(name.Lexeme) {
+		p.ruleError(name, "Cannot rebind exception '"+name.Lexeme+"'.")
+	}
+	p.globalUses[name.Lexeme] = true
 	if opcode == OpDefineGlobal {
 		if _, ok := p.globalConstant(name.Lexeme); ok {
 			p.errorAt(name, "Cannot redeclare constant '"+name.Lexeme+"'.")
@@ -1475,6 +1514,12 @@ func (p *parser) emitGlobal(opcode byte, name Token) {
 		delete(p.knownClasses, name.Lexeme)
 	} else if opcode == OpSetGlobal {
 		clear(p.knownClasses)
+		if name.Lexeme == "len" || name.Lexeme == "has" {
+			if p.reboundQueries == nil {
+				p.reboundQueries = make(map[string]bool)
+			}
+			p.reboundQueries[name.Lexeme] = true
+		}
 	}
 	id, ok := p.vm.globals.intern(name.Lexeme)
 	if !ok {
@@ -1628,7 +1673,9 @@ func (p *parser) argumentList(callees ...staticType) (int, []staticType, []Token
 	if len(callees) > 0 && callees[0].kind == typeFun {
 		sig = callees[0].signature
 	}
-	clear(p.knownClasses) // A call can rebind any global class name.
+	if p.clause == "" {
+		clear(p.knownClasses) // A user call can rebind any global class name.
+	}
 	count := 0
 	var types []staticType
 	var starts []Token
@@ -1678,7 +1725,7 @@ func (p *parser) dot(canAssign bool) {
 		if receiver.kind == typeInstance && !receiver.nilable {
 			p.checkDelegateField(receiver.name, name)
 		}
-	} else if p.match(TokenLeftParen) {
+	} else if p.clause == "" && p.match(TokenLeftParen) {
 		count, _, _ := p.argumentList()
 		if !p.panicMode {
 			p.emitNameInstruction(OpInvoke, OpInvokeLong, name)
@@ -1733,7 +1780,7 @@ func (p *parser) subscript(canAssign bool) {
 		if accepts(item, p.exprType) == verdictNo {
 			p.ruleError(valueStart, listItemMessage(item, p.exprType.String()))
 		}
-	} else if p.match(TokenLeftParen) {
+	} else if p.clause == "" && p.match(TokenLeftParen) {
 		count, _, _ := p.argumentList()
 		if !p.panicMode {
 			p.chunk.Write(OpInvokeIndex, end.Line)

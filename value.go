@@ -64,17 +64,20 @@ type ObjFunction struct {
 
 // Go reclaims classes and methods; Zacscript traces their reachable strings.
 type ObjClass struct {
-	name        *ObjString
-	methods     Table
-	delegates   []classDelegate
-	resolutions map[string]methodResolution
+	exception      bool
+	shortException bool
+	name           *ObjString
+	methods        Table
+	delegates      []classDelegate
+	resolutions    map[string]methodResolution
 }
 
 // Go owns instances and their field-table storage, including unreachable cycles.
 // Zacscript's string collector traces fields to preserve interned identities.
 type ObjInstance struct {
-	class  *ObjClass
-	fields Table
+	failure *exceptionInfo
+	class   *ObjClass
+	fields  Table
 }
 
 // A method value preserves its original receiver even if stored on another

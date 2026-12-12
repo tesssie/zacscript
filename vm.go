@@ -25,6 +25,7 @@ type VM struct {
 	Stack          []Value
 	StackTop       int // Index of the next unused stack slot.
 	TraceExecution bool
+	Contracts      bool // Used only when compiling source.
 	strings        Table
 	globals        globalTable
 	constants      map[string]Value // Global constants; the compiler inlines them, so no instruction reads them.
@@ -35,16 +36,17 @@ type VM struct {
 	nextGC         uint64
 	stressGC       bool
 	lintDelegates  bool
-	// For -test: compile only top-level fun, class and const declarations.
+	// For -test: run only top-level fun, class, exception and const declarations.
 	declarationsOnly bool
 	dispatchDepth    int
+	failureKind      string // Set by the failing operation, never inferred from its message.
 	// Internal opt-in experiment. Set before the VM's first allocation;
 	// nil retains the synchronous collector and its allocation layout.
 	concurrent *concurrentCollector
 }
 
 type errorHandler struct {
-	target   int
+	clauses  []rescueClause
 	stackTop int
 	frames   int
 }
@@ -61,9 +63,10 @@ type callFrame struct {
 }
 
 type globalBinding struct {
-	name    string
-	value   Value
-	defined bool
+	exception bool
+	name      string
+	value     Value
+	defined   bool
 	// The compiler's type for the name. A fixed type is also checked on
 	// every store, so code compiled earlier cannot change it.
 	static staticType
@@ -72,6 +75,20 @@ type globalBinding struct {
 type globalTable struct {
 	ids      map[string]int
 	bindings []globalBinding
+}
+
+// Only these two built-ins are also available in contract expressions.
+func queryBinding(name string) globalBinding {
+	binding := globalBinding{name: name, defined: true}
+	switch name {
+	case "has":
+		binding.value = Value{kind: nativeKind, native: hasNative}
+		binding.static = nativeType(name, 2, staticType{kind: typeBool})
+	case "len":
+		binding.value = Value{kind: nativeKind, native: lenNative}
+		binding.static = nativeType(name, 1, staticType{kind: typeNum})
+	}
+	return binding
 }
 
 func (g *globalTable) intern(name string) (int, bool) {
@@ -107,19 +124,20 @@ func (g *globalTable) intern(name string) (int, bool) {
 		binding.value = Value{kind: nativeKind, native: hashMapNative}
 		binding.defined = true
 		binding.static = nativeType(name, 0, staticType{kind: typeMap})
-	case "has":
-		binding.value = Value{kind: nativeKind, native: hasNative}
-		binding.defined = true
-		binding.static = nativeType(name, 2, staticType{kind: typeBool})
-	case "len":
-		binding.value = Value{kind: nativeKind, native: lenNative}
-		binding.defined = true
-		binding.static = nativeType(name, 1, staticType{kind: typeNum})
+	case "has", "len":
+		binding = queryBinding(name)
 	case "push", "pop", "insert", "remove":
 		native := map[string]nativeFunction{"push": pushNative, "pop": popNative, "insert": insertNative, "remove": removeNative}[name]
 		binding.value = Value{kind: nativeKind, native: native}
 		binding.defined = true
 		binding.static = listNativeTypes[native]
+	default:
+		if builtinExceptions[name] {
+			binding.defined, binding.exception = true, true
+			binding.value = ClassValue(StringValue(name).object)
+			binding.value.class.exception, binding.value.class.shortException = true, true
+			binding.static = staticType{kind: typeClass, name: name}
+		}
 	}
 	g.bindings = append(g.bindings, binding)
 	return id, true
@@ -189,6 +207,8 @@ func (vm *VM) pop() Value {
 }
 
 func (vm *VM) run() InterpretResult {
+	// Clauses cannot call user code, so observations never nest.
+	var contract string
 	for vm.IP < len(vm.Chunk.Code) {
 		frame := &vm.frames[len(vm.frames)-1]
 		floor := frame.base
@@ -210,8 +230,43 @@ func (vm *VM) run() InterpretResult {
 		instruction := vm.Chunk.Code[vm.IP]
 		vm.IP++
 		var errorMessage string
+		vm.failureKind = "TypeError"
 
 		switch instruction {
+		case OpException:
+			short, ok := vm.Chunk.readOperand(vm.IP, 1)
+			if !ok || short > 1 || available < 1 || vm.Stack[vm.StackTop-1].kind != classKind {
+				return InterpretRuntimeError
+			}
+			vm.IP++
+			class := vm.Stack[vm.StackTop-1].class
+			if class == nil {
+				return InterpretRuntimeError
+			}
+			class.exception, class.shortException = true, short == 1
+		case OpRetry:
+			limit, ok := vm.Chunk.readOperand(vm.IP, 3)
+			if !ok || available < 2 || vm.Stack[vm.StackTop-2].kind != numberKind {
+				return InterpretRuntimeError
+			}
+			vm.IP += 3
+			counter := &vm.Stack[vm.StackTop-2]
+			if limit == 0 || counter.number < float64(limit) {
+				counter.number++
+				vm.pop()
+				continue
+			}
+			fallthrough
+		case OpRaise:
+			if available < 1 {
+				return InterpretRuntimeError
+			}
+			value := vm.pop()
+			if value.kind != instanceKind || value.instance == nil || value.instance.failure == nil {
+				errorMessage = "Can only raise an exception instance."
+			} else if !vm.propagate(value.instance) {
+				return InterpretRuntimeError
+			}
 		case OpConstant, OpConstantLong:
 			operandBytes := 1
 			if instruction != OpConstant {
@@ -345,6 +400,9 @@ func (vm *VM) run() InterpretResult {
 			if indexed && vm.Stack[slot].kind == hashMapKind {
 				var callee Value
 				callee, errorMessage = vm.Stack[slot].hashMap.get(name)
+				if errorMessage != "" && name.mapKeyError() == "" {
+					vm.failureKind = "KeyError"
+				}
 				if errorMessage == "" {
 					vm.Stack[slot] = callee
 					errorMessage = vm.callValue(callee, count, slot)
@@ -355,6 +413,8 @@ func (vm *VM) run() InterpretResult {
 				if index, errorMessage = list.index(name, false); errorMessage == "" {
 					vm.Stack[slot] = list.items[index]
 					errorMessage = vm.callValue(list.items[index], count, slot)
+				} else {
+					vm.failureKind = "IndexError"
 				}
 			} else {
 				errorMessage = vm.invoke(name, count, slot)
@@ -407,6 +467,7 @@ func (vm *VM) run() InterpretResult {
 				list := receiver.list
 				var index int
 				if index, errorMessage = list.index(name, false); errorMessage != "" {
+					vm.failureKind = "IndexError"
 					break
 				}
 				result := vm.Stack[vm.StackTop-1]
@@ -439,6 +500,9 @@ func (vm *VM) run() InterpretResult {
 				} else {
 					result, errorMessage = receiver.hashMap.get(name)
 					if errorMessage != "" {
+						if name.mapKeyError() == "" {
+							vm.failureKind = "KeyError"
+						}
 						break
 					}
 					if result.kind == stringKind {
@@ -470,6 +534,7 @@ func (vm *VM) run() InterpretResult {
 			} else {
 				result, errorMessage = receiver.instance.getProperty(name)
 				if errorMessage != "" {
+					vm.failureKind = "PropertyError"
 					break
 				}
 				if result.kind == stringKind {
@@ -488,6 +553,7 @@ func (vm *VM) run() InterpretResult {
 			vm.IP += 3
 			binding := &vm.globals.bindings[id]
 			if instruction != OpDefineGlobal && !binding.defined {
+				vm.failureKind = "NameError"
 				errorMessage = fmt.Sprintf("Undefined variable '%s'.", binding.name)
 				break
 			}
@@ -497,8 +563,13 @@ func (vm *VM) run() InterpretResult {
 				if available == 0 {
 					return InterpretRuntimeError
 				}
+				if binding.exception {
+					errorMessage = "Cannot rebind exception '" + binding.name + "'."
+					break
+				}
 				if instruction == OpDefineGlobal {
 					binding.value = vm.pop()
+					binding.exception = binding.value.kind == classKind && binding.value.class.exception && binding.name == binding.value.class.name.text
 					binding.defined = true
 				} else {
 					value := vm.Stack[vm.StackTop-1]
@@ -538,7 +609,14 @@ func (vm *VM) run() InterpretResult {
 				return InterpretRuntimeError
 			}
 			vm.handlers = vm.handlers[:len(vm.handlers)-1]
-		case OpJump, OpJumpIfFalse, OpLoop, OpTry:
+		case OpTry:
+			index, ok := vm.Chunk.readOperand(vm.IP, 3)
+			if !ok || index >= len(vm.Chunk.rescues) {
+				return InterpretRuntimeError
+			}
+			vm.IP += 3
+			vm.handlers = append(vm.handlers, errorHandler{clauses: vm.Chunk.rescues[index], stackTop: vm.StackTop, frames: len(vm.frames)})
+		case OpJump, OpJumpIfFalse, OpLoop:
 			distance, ok := vm.Chunk.readOperand(vm.IP, 2)
 			if !ok {
 				return InterpretRuntimeError
@@ -553,10 +631,6 @@ func (vm *VM) run() InterpretResult {
 			}
 			if distance >= len(vm.Chunk.Code)-vm.IP {
 				return InterpretRuntimeError
-			}
-			if instruction == OpTry {
-				vm.handlers = append(vm.handlers, errorHandler{target: vm.IP + distance, stackTop: vm.StackTop, frames: len(vm.frames)})
-				continue
 			}
 			if instruction == OpJumpIfFalse {
 				if available == 0 {
@@ -619,18 +693,40 @@ func (vm *VM) run() InterpretResult {
 			if value := vm.Stack[vm.StackTop-1]; !vm.matches(check.typ, value) {
 				errorMessage = holdMessage(check.name, check.typ, valueTypeName(value))
 			}
-		case OpAssert:
+		case OpContract, OpAssert:
 			index, ok := vm.Chunk.readOperand(vm.IP, 3)
-			if !ok || index >= len(vm.Chunk.Constants.Values) || available < 1 {
+			if !ok || index >= len(vm.Chunk.Constants.Values) {
 				return InterpretRuntimeError
 			}
 			vm.IP += 3
 			message := vm.Chunk.Constants.Values[index]
-			if message.kind != stringKind {
+			if message.kind != stringKind || message.object == nil {
+				return InterpretRuntimeError
+			}
+			if instruction == OpContract {
+				contract = message.object.text
+				continue
+			}
+			if available < 1 {
 				return InterpretRuntimeError
 			}
 			if vm.pop().isFalsey() {
+				vm.failureKind = "AssertionError"
 				errorMessage = message.object.text
+			}
+		case OpEndCapture:
+			contract = ""
+		case OpCheckContract:
+			if available < 1 || contract == "" {
+				return InterpretRuntimeError
+			}
+			condition := vm.pop()
+			if condition.kind != boolKind {
+				errorMessage = "Contract condition must be a bool."
+			} else if !condition.boolean {
+				errorMessage = "Condition was false."
+			} else {
+				contract = ""
 			}
 		case OpNil, OpTrue, OpFalse:
 			if instruction == OpNil {
@@ -670,11 +766,11 @@ func (vm *VM) run() InterpretResult {
 				break
 			}
 			vm.push(result)
-		case OpPop, OpPrint, OpReturn:
+		case OpCheckReturn, OpReturn:
 			if available < 1 {
 				return InterpretRuntimeError
 			}
-			if instruction == OpReturn && frame.function != nil {
+			if frame.function != nil {
 				if frame.function.initializer {
 					errorMessage = vm.Stack[frame.base].instance.checkInitialized()
 					if errorMessage != "" {
@@ -685,26 +781,39 @@ func (vm *VM) run() InterpretResult {
 					errorMessage = returnMessage(frame.function.name.text, frame.function.result, valueTypeName(result))
 					break
 				}
-				value := vm.pop()
-				vm.handlers = vm.handlers[:frame.handlerBase]
-				vm.truncateStack(frame.base)
-				vm.frames[len(vm.frames)-1] = callFrame{}
-				vm.frames = vm.frames[:len(vm.frames)-1]
-				caller := vm.frames[len(vm.frames)-1]
-				vm.Chunk, vm.IP = caller.chunk, caller.ip
-				vm.push(value)
-				continue
+				if instruction == OpCheckReturn {
+					continue
+				}
+			} else {
+				if instruction != OpReturn || len(vm.handlers) != 0 {
+					return InterpretRuntimeError
+				}
+				PrintValue(vm.pop())
+				fmt.Println()
+				return InterpretOK
 			}
-			if instruction == OpReturn && len(vm.handlers) != 0 {
+			fallthrough
+		case OpFinishReturn:
+			if frame.function == nil || available < 1 {
+				return InterpretRuntimeError
+			}
+			value := vm.pop()
+			vm.handlers = vm.handlers[:frame.handlerBase]
+			vm.truncateStack(frame.base)
+			vm.frames[len(vm.frames)-1] = callFrame{}
+			vm.frames = vm.frames[:len(vm.frames)-1]
+			caller := vm.frames[len(vm.frames)-1]
+			vm.Chunk, vm.IP = caller.chunk, caller.ip
+			vm.push(value)
+			continue
+		case OpPrint, OpPop:
+			if available < 1 {
 				return InterpretRuntimeError
 			}
 			value := vm.pop()
 			if instruction != OpPop {
 				PrintValue(value)
 				fmt.Println()
-			}
-			if instruction == OpReturn {
-				return InterpretOK
 			}
 		case OpHalt:
 			if frame.function != nil || len(vm.handlers) != 0 {
@@ -714,8 +823,15 @@ func (vm *VM) run() InterpretResult {
 		default:
 			return InterpretRuntimeError
 		}
-		if errorMessage != "" && !vm.handleRuntimeError(errorMessage) {
-			return InterpretRuntimeError
+		if errorMessage != "" {
+			if contract != "" {
+				vm.reportError("Contract violation: " + contract + ". " + errorMessage)
+				return InterpretRuntimeError
+			}
+			id, ok := vm.globals.intern(vm.failureKind)
+			if !ok || !vm.propagate(&ObjInstance{class: vm.globals.bindings[id].value.class, failure: &exceptionInfo{message: errorMessage}}) {
+				return InterpretRuntimeError
+			}
 		}
 	}
 	return InterpretRuntimeError
@@ -787,6 +903,7 @@ func (vm *VM) callFunction(function *ObjFunction, count, slot int) string {
 		}
 	}
 	if len(vm.frames) == maxCallFrames {
+		vm.failureKind = "StackOverflowError"
 		return "Stack overflow."
 	}
 	vm.frames[len(vm.frames)-1].ip = vm.IP
@@ -802,6 +919,7 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 	// A field may hold a saved forwarder back to itself. Bound this dispatch
 	// recursion too; it can occur without entering a bytecode call frame.
 	if vm.dispatchDepth >= maxCallFrames {
+		vm.failureKind = "StackOverflowError"
 		return "Stack overflow."
 	}
 	vm.dispatchDepth++
@@ -825,6 +943,24 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 		}
 		result = Value{kind: instanceKind, instance: &ObjInstance{class: callee.class}}
 		vm.Stack[slot] = result
+		if callee.class.exception {
+			info := &exceptionInfo{message: callee.class.name.text}
+			result.instance.failure = info
+			if callee.class.shortException {
+				if count < 1 || count > 2 || vm.Stack[slot+1].kind != stringKind {
+					return "Expected an exception message and optional cause."
+				}
+				info.message = vm.Stack[slot+1].object.text
+				if count == 2 {
+					cause := vm.Stack[slot+2]
+					if cause.kind != instanceKind || cause.instance.failure == nil {
+						return "Cause must be an exception."
+					}
+					info.cause = cause.instance
+				}
+				break
+			}
+		}
 		// Table keys compare string contents, so this lookup needs neither a
 		// VM allocation nor a permanently rooted canonical "init" string.
 		if initializer, ok := callee.class.methods.Get(StringValue("init")); ok {
@@ -916,7 +1052,12 @@ func (vm *VM) callValue(callee Value, count, slot int) string {
 			return "Field name must be a string."
 		}
 		found := false
-		if callee.native == hasFieldNative {
+		if receiver.instance.failure != nil && diagnosticField(name.object.text) {
+			if callee.native == deleteNative {
+				return "Exception properties are read-only."
+			}
+			found = true
+		} else if callee.native == hasFieldNative {
 			_, found = receiver.instance.fields.Get(name)
 		} else {
 			if receiver.instance.class.delegateField(name.object.text) != nil {
@@ -953,6 +1094,7 @@ func (vm *VM) callListNative(native nativeFunction, count, slot int) (Value, str
 		list.items = append(list.items, value)
 	case popNative:
 		if len(list.items) == 0 {
+			vm.failureKind = "IndexError"
 			return Value{}, "Cannot pop from an empty list."
 		}
 		last := list.items[len(list.items)-1]
@@ -962,6 +1104,7 @@ func (vm *VM) callListNative(native nativeFunction, count, slot int) (Value, str
 	case insertNative:
 		index, message := list.index(vm.Stack[slot+2], true)
 		if message != "" {
+			vm.failureKind = "IndexError"
 			return Value{}, message
 		}
 		value := vm.Stack[slot+3]
@@ -974,6 +1117,7 @@ func (vm *VM) callListNative(native nativeFunction, count, slot int) (Value, str
 	case removeNative:
 		index, message := list.index(vm.Stack[slot+2], false)
 		if message != "" {
+			vm.failureKind = "IndexError"
 			return Value{}, message
 		}
 		removed := list.items[index]
@@ -1007,43 +1151,10 @@ func (vm *VM) invoke(name Value, count, slot int) string {
 		}
 		part, message := receiver.instance.forwardingTarget(name)
 		if message != "" {
+			vm.failureKind = "PropertyError"
 			return message
 		}
 		receiver = Value{kind: instanceKind, instance: part}
 		vm.Stack[slot] = receiver
 	}
-}
-
-func (vm *VM) handleRuntimeError(message string) bool {
-	if last := len(vm.handlers) - 1; last >= 0 {
-		handler := vm.handlers[last]
-		if handler.stackTop > vm.StackTop || handler.frames < 1 || handler.frames > len(vm.frames) {
-			return false
-		}
-		vm.handlers = vm.handlers[:last]
-		clear(vm.frames[handler.frames:])
-		vm.frames = vm.frames[:handler.frames]
-		vm.truncateStack(handler.stackTop)
-		vm.Chunk = vm.frames[len(vm.frames)-1].chunk
-		vm.IP = handler.target
-		return true
-	}
-	line, _ := vm.Chunk.GetLine(vm.IP - 1)
-	fmt.Fprintf(os.Stderr, "[line %d] Runtime error: %s\n", line, message)
-	if len(vm.frames) > 1 {
-		for i := len(vm.frames) - 1; i >= 0; i-- {
-			frame := vm.frames[i]
-			ip := frame.ip
-			if i == len(vm.frames)-1 {
-				ip = vm.IP
-			}
-			line, _ := frame.chunk.GetLine(ip - 1)
-			if frame.function == nil || frame.function.name == nil {
-				fmt.Fprintf(os.Stderr, "[line %d] in script\n", line)
-			} else {
-				fmt.Fprintf(os.Stderr, "[line %d] in %s()\n", line, frame.function.name.text)
-			}
-		}
-	}
-	return false
 }

@@ -6,11 +6,15 @@ import (
 )
 
 type globalLint struct {
+	warnings     []string
 	declarations map[string]struct{}
 	references   []Token
 }
 
 func (lint *globalLint) warn(output io.Writer, globals *globalTable) {
+	for _, warning := range lint.warnings {
+		fmt.Fprintln(output, warning)
+	}
 	known := lint.declarations
 	for _, binding := range globals.bindings {
 		if binding.defined {

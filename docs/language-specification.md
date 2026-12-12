@@ -19,6 +19,7 @@ Start with the examples. Read the precise details and testing notes at the end w
 | [Classes and objects](#classes-and-objects) | Classes, instances, initializers, methods and fields |
 | [Collections](#collections) | Lists, HashMaps, keys, membership and deletion |
 | [Error handling](#error-handling) | Compile/runtime errors, `begin`, `rescue`, `retry` and `assert` |
+| [Function contracts](#function-contracts) | Optional `require` and `ensure` checks, `old` and `result` |
 | [Tests](#tests) | Tests in `///` comments and running them with `-test` |
 | [Built-in functions](#built-in-functions) | The functions Zacscript provides |
 
@@ -103,8 +104,8 @@ These words belong to the language and cannot be ordinary variable names:
 
 ```text
 and     assert  begin   case    class   const   default
-delegate else   false   for     fun     if      in
-next    nil     or      print   rescue  retry   return
+delegate else   exception false for     fun     if      ignore
+in      next    nil     or      print   raise   rescue  retry   return
 switch  this    true    var     while
 ```
 
@@ -796,7 +797,44 @@ Run the `begin` body. If it succeeds, skip `rescue`. If a language runtime error
 
 This also works when a called function fails. Failed calls and inner local variables are discarded; surviving outer variables remain. An error in a rescue body can reach an outer handler, but is not caught again by that same handler.
 
-There are no typed catches or error objects yet. A rescue cannot inspect the error message or type. Handled errors print no automatic diagnostic. There is no `throw`, `catch`, `ensure` or `finally` syntax.
+### Handle only the failures you understand
+
+```javascript
+exception ImportFailed;
+fun readPrice(catalog, key) {
+  begin {
+    return catalog[key] * 2;
+  } rescue KeyError (err) {
+    raise ImportFailed("Missing product: " + key, err);
+  }
+}
+
+begin {
+  print readPrice(HashMap(), "book");
+} rescue ImportFailed (err) {
+  print err.message;        // Missing product: book
+  print err.cause.kind;     // KeyError
+  print err.cause.function; // readPrice
+}
+```
+
+If the catalog contains a string instead of a number, the multiplication raises `TypeError`. Neither handler catches it. A broken price should never look like a missing product.
+
+Declare an exception at top level before use. Its global name cannot be reassigned. The short form takes a string message and an optional exception as its cause. The class form, `exception Missing { init(key) { this.key = key; } }`, supports methods and fields and defaults the message to the class name. Only exception instances can be raised. A dynamically supplied non-exception raises `TypeError`.
+
+Handlers match the exact class in source order. Use `rescue KeyError, IndexError (err)` to share a response. The binding is optional and local to the handler. A final `rescue (err)` or `rescue` catches any remaining script exception. Duplicate names and handlers after a catch-all are compile errors. Contract violations and compiler errors bypass all handlers.
+
+Built-in exceptions are `KeyError` (missing map key), `IndexError` (invalid list position or empty pop), `NameError` (undefined global), `PropertyError` (property lookup), `AssertionError`, `StackOverflowError` and `TypeError` (invalid operands, arguments, assignments and other type failures).
+
+Read `err.kind`, `err.message`, `err.cause`, `err.line`, `err.function` and `err.stack`. These properties are read-only. The stack is a fresh list of strings, innermost first. Without a cause, `err.cause` is `nil`. Before the first raise, the line and function are `nil` and the stack is empty. Bare `raise;` inside a rescue propagates the original failure outward, skipping sibling handlers. Raising an existing exception preserves its first trace. Only an unhandled exception prints a diagnostic with its causes.
+
+| Diagnostic | What to do |
+|---|---|
+| EH001: empty or comment-only rescue | Recover, remove the handler, or explicitly ignore a named failure. |
+| EH004: redundant rethrow | Remove the redundant clause. If all handlers just rethrow, drop `begin` and the handlers but keep the braces for scope. A rethrow that shields a failure from a real fallback is allowed. |
+| EH005: misplaced `ignore;` | Use it alone in a named handler, such as `rescue KeyError { ignore; }`. Never ignore a catch-all. |
+
+These errors stop compilation in every mode. `-lint` also warns about a literal fallback in a catch-all (EH002) and a direct unbounded retry (EH003). See [the runnable examples](../testdata/exceptions.zac) and [the compiler policy](adr/0016-opinionated-compiler-and-safe-refactoring.md).
 
 ### Retry repeats the whole protected body
 
@@ -816,7 +854,7 @@ print attempts; // prints: 2
 
 The first attempt fails before printing the missing value. Rescue stores it and restarts the whole `begin` body. The second attempt succeeds.
 
-**Retry does not undo changes.** The counter and other completed changes remain. There is no automatic attempt limit, so a retry can repeat forever. Only `retry;` is supported, not `retry(3)`. It targets the nearest enclosing rescue in the same function and cannot restart a caller's rescue.
+**Retry does not undo changes.** Keep a payment outside the block if only receipt delivery should repeat. `retry;` has no limit. `retry(3);` allows three **additional** attempts. On the fourth failure it propagates the last exception outward. Use a positive integer literal from 1 to 16777215. All handlers share the number of retries already used for this invocation. A fresh entry resets it. Retry targets the nearest enclosing rescue in the same function and cannot restart a caller's rescue.
 
 Inside a loop, retry repeats the protected work in the current iteration. `next;` instead advances the nearest loop. These jumps and function returns discard the locals and handlers they leave behind, while preserving handlers that still enclose the destination.
 
@@ -846,6 +884,39 @@ Without a message, the error repeats the condition as written: `Assertion failed
 
 Rule references: **ASSERT-01, ASSERT-02**. Design details: [ADR 0010](adr/0010-add-assertions.md).
 
+### Function contracts
+
+An editor's undo history can be empty. Handle that case with an `if` in every run. Once the caller knows there is an edit, it can call a helper that requires one:
+
+```javascript
+fun takeLast(xs: [str]): str {
+  require len(xs) > 0;
+  ensure len(xs) == old(len(xs)) - 1;
+  ensure result == old(xs[len(xs) - 1]);
+  return pop(xs);
+}
+
+fun undo(history: [str]): str? {
+  if (len(history) == 0) return nil;
+  return takeLast(history);
+}
+
+print undo([]);                  // nil
+print undo(["rename", "paste"]); // paste
+```
+
+Write zero or more `require` clauses followed by zero or more `ensure` clauses at the start of a function or method, before declarations or statements. Separate the keyword from the expression with a space: `require (x > 0);` is a contract, while `require(x);` calls a function named `require`. Types are optional. Each condition must produce a `bool`.
+
+1. `require` checks the caller's promise after argument checks and before the body. Calling `takeLast([])` directly fails here before the index read in `old`.
+2. Each `old(expression)` saves its value once at entry, after all preconditions pass. `old(len(xs))` saves a number. `old(xs)` saves the list reference, so changes to that list remain visible. Captures run even if the later condition short-circuits. Do not nest `old` or use `result` inside it.
+3. `ensure` checks the function's promise after return type checks on every successful exit. `result` is the returned value, `nil` for ordinary fallthrough or `return;`, and the instance for an initializer. A runtime error escaping the body skips these checks.
+
+Conditions can read literals, parameters, constants, `this`, fields and indexed values. They can use operators and the built-in `len` and `has` queries. Assignments, mutable global reads, shadowed queries and other calls are compile errors. Put required work, input validation and expected rejections in ordinary code.
+
+**Normal runs validate but do not execute contracts.** Enable them with `-contracts`, `-debug` or `-test`. Use `-contracts=false` to override either default. `assert` stays active. A contract violation reports the clause and call stack, stops the script (exit 70), fails the current documentation test or ends the current REPL input. `rescue` cannot catch it. No mutation is rolled back.
+
+Try `go run . -test testdata/contracts.zac` for the [undo and withdrawal examples](../testdata/contracts.zac). [ADR 0014](adr/0014-add-function-contracts.md) explains the compiler and VM behavior.
+
 ## Tests
 
 ### Write tests in `///` comments
@@ -873,7 +944,7 @@ Rule reference: **TEST-01**.
 go run . -test bank.zac
 ```
 
-`-test` works the way Rust runs documentation tests. It keeps the file's top-level `fun`, `class` and `const` declarations and skips every other top-level line, so `print fee(250);` and any top-level `var` do not run. Each test then runs in a fresh interpreter with only those declarations, so one test cannot change what another sees. A test that needs a value creates it on its own line. A function that reads a skipped global fails inside the test with `Undefined variable`.
+`-test` works the way Rust runs documentation tests. It keeps the file's top-level `fun`, `class`, `exception` and `const` declarations and skips every other top-level line, so `print fee(250);` and any top-level `var` do not run. Each test then runs in a fresh interpreter with only those declarations, so one test cannot change what another sees. A test that needs a value creates it on its own line. A function that reads a skipped global fails inside the test with `Undefined variable`.
 
 Skipped lines are still compiled, so a mistake anywhere in the file stops `-test` with exit code 65 before any test runs.
 
@@ -947,7 +1018,7 @@ Features missing from complete Lox are a separate matter: **closures and inherit
 - Map literals, looping over a map, list slicing or sorting, or modules/imports.
 - Custom bracket-access behavior for user-defined classes.
 - Static methods, custom equality/hash behavior, general operator overloading or user-defined printing hooks.
-- Error objects, typed catches, explicit throwing or built-in bounded retries.
+- Automatic resource cleanup with `defer` or `finally`.
 - Automatic conversions between strings, numbers and other types.
 
 Forwarding is implemented; compile-time verification of calls on known receiver classes remains proposed. Earlier `begin`/`catch`/`throw` ideas are proposals; the working syntax is `begin`/`rescue`.
@@ -1030,6 +1101,8 @@ Rule references: **OUT-01, ERR-05**.
 Put flags before the script path: `go run . -lint example.zac` or `go run . -trace example.zac`. A file does not need a `.zac` extension.
 
 - `-trace` shows the stack and instructions before execution.
+- `-check` compiles one file without running or editing it. Combine with `-lint` for static warnings. Runtime forwarding warnings require execution. `-check` and `-test` cannot be combined.
+- `-contracts` enables [function contracts](#function-contracts). `-debug` and `-test` enable them by default. An explicit `-contracts=false` takes precedence in either flag order.
 - `-lint` adds advisory undefined-global warnings for successfully compiled files, sometimes suggesting a similar name. It also warns about ambiguous forwarded names when class declarations execute. It does not stop execution, change name resolution, check receiver types or apply to interactive input.
 - `-test` runs a file's `///` tests instead of the file (see [Tests](#tests)). It needs a file path and ignores `-lint`.
 - `-h` or `-help` displays help successfully.
@@ -1092,6 +1165,7 @@ Existing test entry points:
 | HashMaps and underlying tables | `TestVMHashMapMatchesGoMap`, `TestTableMatchesGoMap`, `TestTablePrimitiveKeys` |
 | Constants | Constant cases in `TestCLI`, `TestGlobalLint`, `TestVMGCConstants` |
 | Assertions | Assertion cases in `TestCLI`; `testdata/smoke.zac` |
+| Function contracts | `TestContractValidation`, `TestContractExecution`, `TestDisabledContractBytecode`, contract cases in `TestCLI`; `testdata/contracts.zac` |
 | Tests in comments | Doc test cases in `TestCLI` |
 | Types | `types:` cases in `TestCLI`; `testdata/smoke.zac` |
 | Lists | `lists:` cases in `TestCLI`, `TestVMListMatchesGoSlice`, `TestVMGCLists`; `testdata/smoke.zac` |

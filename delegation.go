@@ -140,6 +140,9 @@ func (d *classDelegate) check(value Value) string {
 
 // Only delegate edges participate: an ordinary back-reference is legal.
 func (instance *ObjInstance) setField(name, value Value) string {
+	if instance.failure != nil && diagnosticField(name.object.text) {
+		return "Exception properties are read-only."
+	}
 	if d := instance.class.delegateField(name.object.text); d != nil {
 		if message := d.check(value); message != "" {
 			return message
@@ -228,6 +231,9 @@ func (instance *ObjInstance) forwardingTarget(name Value) (*ObjInstance, string)
 }
 
 func (instance *ObjInstance) getProperty(name Value) (Value, string) {
+	if instance.failure != nil && diagnosticField(name.object.text) {
+		return instance.diagnostic(name.object.text), ""
+	}
 	if value, ok := instance.fields.Get(name); ok {
 		return value, ""
 	}

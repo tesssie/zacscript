@@ -1,0 +1,43 @@
+exception DeliveryTimeout;
+exception ReceiptFailed;
+
+// Retry delivery, never the charge. Simulate an outage for a few attempts.
+fun deliverReceipt(failures) {
+    var attempts = 0;
+    begin {
+        attempts = attempts + 1;
+        if (attempts <= failures) raise DeliveryTimeout("No confirmation");
+        return attempts;
+    } rescue DeliveryTimeout {
+        retry(2);
+    }
+}
+
+fun sendReceipt(failures) {
+    begin {
+        return deliverReceipt(failures);
+    } rescue DeliveryTimeout (err) {
+        raise ReceiptFailed("Check delivery status", err);
+    }
+}
+
+fun failureKind() {
+    begin {
+        sendReceipt(3);
+    } rescue ReceiptFailed (err) {
+        return err.cause.kind;
+    }
+}
+
+/// assert sendReceipt(0) == 1;
+/// assert sendReceipt(2) == 3;
+/// assert failureKind() == "DeliveryTimeout";
+
+print sendReceipt(2);
+begin {
+    sendReceipt(3);
+} rescue ReceiptFailed (err) {
+    print err.message;
+    print err.cause.function;
+    print err.cause.message;
+}

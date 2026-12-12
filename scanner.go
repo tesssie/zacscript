@@ -64,6 +64,9 @@ const TokenRightBracket TokenType = 55
 const TokenConst TokenType = 56
 const TokenAssert TokenType = 57
 const TokenIn TokenType = 58
+const TokenException TokenType = 59
+const TokenRaise TokenType = 60
+const TokenIgnore TokenType = 61
 
 type Token struct {
 	Type   TokenType
@@ -386,6 +389,9 @@ func (s *Scanner) identifierType() TokenType {
 		}
 		return s.checkKeyword(1, 6, "efault", TokenDefault)
 	case 'e':
+		if s.Source[s.Start:s.Current] == "exception" {
+			return TokenException
+		}
 		return s.checkKeyword(1, 3, "lse", TokenElse)
 	case 'f':
 		if s.Current-s.Start > 1 {
@@ -399,6 +405,9 @@ func (s *Scanner) identifierType() TokenType {
 			}
 		}
 	case 'i':
+		if s.Source[s.Start:s.Current] == "ignore" {
+			return TokenIgnore
+		}
 		if s.Source[s.Start:s.Current] == "in" {
 			return TokenIn
 		}
@@ -414,6 +423,8 @@ func (s *Scanner) identifierType() TokenType {
 		return s.checkKeyword(1, 4, "rint", TokenPrint)
 	case 'r':
 		switch s.Source[s.Start:s.Current] {
+		case "raise":
+			return TokenRaise
 		case "rescue":
 			return TokenRescue
 		case "retry":
