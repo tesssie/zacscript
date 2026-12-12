@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Entry code and the shared postcondition block use the same constant pool
 // and type checks. Only their instruction streams need to be kept apart.
@@ -139,11 +142,16 @@ func (p *parser) contractVariable(name Token) bool {
 }
 
 func (p *parser) returnValue(line int) {
-	if p.contracts == nil {
+	if p.contracts == nil && !slices.Contains(p.exits, OpExitUse) {
 		p.chunk.Write(OpReturn, line)
 		return
 	}
 	p.chunk.Write(OpCheckReturn, line)
+	p.emitExits(0, line)
+	if p.contracts == nil {
+		p.chunk.Write(OpFinishReturn, line)
+		return
+	}
 	p.contracts.returns = append(p.contracts.returns, p.emitJump(OpJump, line))
 }
 

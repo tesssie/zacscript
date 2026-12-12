@@ -1,6 +1,6 @@
 # Add structured exceptions and selective recovery
 
-**Status** Implemented for structured exceptions, bounded retry and diagnostics. Resource cleanup and result types remain separate proposals.
+**Status** Implemented for structured exceptions, bounded retry and diagnostics. [ADR 0017](0017-managed-scopes-with-use.md) covers cleanup. Result types remain a separate proposal.
 
 ## Why I want exceptions in Zacscript
 
@@ -259,7 +259,7 @@ Print one diagnostic with the original stack and cause chain only if the excepti
 
 ## Cleanup is a separate decision
 
-[ADR 0017](0017-managed-scopes-with-use.md) proposes `use` so the resource author defines cleanup once. The earlier `defer` alternative below would require each caller to register cleanup explicitly.
+[ADR 0017](0017-managed-scopes-with-use.md) introduced `use` so the resource author defines cleanup once. The earlier `defer` alternative below would require each caller to register cleanup explicitly.
 
 `defer file.close();` means **remember to close the file when this function ends**. Leave it open for `readOrders`. Close it once before the caller receives either the orders or an error. If opening the file itself fails, we never reach the cleanup instruction. This syntax is not implemented yet.
 

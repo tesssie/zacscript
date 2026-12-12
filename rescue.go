@@ -33,7 +33,7 @@ func (p *parser) beginStatement() {
 	p.emitValue(NumberValue(0), keyword.Line)
 	p.locals = append(p.locals, local{initialized: true, depth: p.scopeDepth})
 	defer func() { p.locals = p.locals[:base] }()
-	target := jumpTarget{offset: len(p.chunk.Code), localCount: len(p.locals), handlerDepth: p.handlerDepth}
+	target := jumpTarget{offset: len(p.chunk.Code), localCount: len(p.locals), handlerDepth: len(p.exits)}
 	index := len(p.chunk.rescues)
 	if index > maxLongOperand {
 		p.errorAt(keyword, "Too many protected blocks.")
@@ -41,9 +41,9 @@ func (p *parser) beginStatement() {
 	}
 	p.chunk.rescues = append(p.chunk.rescues, nil)
 	p.chunk.writeLongInstruction(OpTry, index, keyword.Line)
-	p.handlerDepth++
+	p.exits = append(p.exits, OpEndTry)
 	p.block()
-	p.handlerDepth--
+	p.exits = p.exits[:target.handlerDepth]
 	p.chunk.Write(OpEndTry, keyword.Line)
 	p.consume(TokenRescue, "Expect 'rescue' after the begin block.")
 	if p.panicMode {
@@ -218,10 +218,8 @@ func (p *parser) retryStatement() {
 		p.errorAt(keyword, "Cannot use 'retry' outside a rescue block.")
 		return
 	}
+	p.emitExits(p.rescue.handlerDepth, keyword.Line)
 	p.popLocals(p.rescue.localCount+1, keyword.Line)
-	for depth := p.handlerDepth; depth > p.rescue.handlerDepth; depth-- {
-		p.chunk.Write(OpEndTry, keyword.Line)
-	}
 	p.chunk.writeLongInstruction(OpRetry, limit, keyword.Line)
 	p.emitLoop(p.rescue.offset, keyword)
 }

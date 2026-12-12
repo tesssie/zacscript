@@ -49,6 +49,8 @@ type errorHandler struct {
 	clauses  []rescueClause
 	stackTop int
 	frames   int
+	managed  bool
+	resuming bool // release is running with the original failure saved at stackTop.
 }
 
 // VM.Chunk and VM.IP cache the active frame's instruction stream. A caller's
@@ -604,8 +606,29 @@ func (vm *VM) run() InterpretResult {
 				return InterpretRuntimeError
 			}
 			vm.push(vm.Stack[vm.StackTop-1])
+		case OpEnterUse:
+			if available < 1 {
+				return InterpretRuntimeError
+			}
+			errorMessage = vm.enterUse(vm.StackTop - 1)
+		case OpRegisterUse:
+			if available < 2 || vm.Stack[vm.StackTop-2].kind != boundMethodKind {
+				return InterpretRuntimeError
+			}
+			vm.handlers = append(vm.handlers, errorHandler{managed: true, stackTop: vm.StackTop - 1, frames: len(vm.frames)})
+		case OpExitUse:
+			last := len(vm.handlers) - 1
+			if last < frame.handlerBase {
+				return InterpretRuntimeError
+			}
+			h := vm.handlers[last]
+			if !h.managed || h.resuming || h.stackTop > vm.StackTop {
+				return InterpretRuntimeError
+			}
+			vm.handlers = vm.handlers[:last]
+			errorMessage = vm.callRelease(h, Value{})
 		case OpEndTry:
-			if len(vm.handlers) == frame.handlerBase {
+			if len(vm.handlers) == frame.handlerBase || vm.handlers[len(vm.handlers)-1].managed {
 				return InterpretRuntimeError
 			}
 			vm.handlers = vm.handlers[:len(vm.handlers)-1]
@@ -804,6 +827,13 @@ func (vm *VM) run() InterpretResult {
 			vm.frames = vm.frames[:len(vm.frames)-1]
 			caller := vm.frames[len(vm.frames)-1]
 			vm.Chunk, vm.IP = caller.chunk, caller.ip
+			if last := len(vm.handlers) - 1; last >= 0 && vm.handlers[last].resuming && vm.handlers[last].frames == len(vm.frames) {
+				vm.handlers = vm.handlers[:last]
+				if !vm.propagate(vm.pop().instance) {
+					return InterpretRuntimeError
+				}
+				continue
+			}
 			vm.push(value)
 			continue
 		case OpPrint, OpPop:
@@ -825,8 +855,12 @@ func (vm *VM) run() InterpretResult {
 		}
 		if errorMessage != "" {
 			if contract != "" {
-				vm.reportError("Contract violation: " + contract + ". " + errorMessage)
-				return InterpretRuntimeError
+				info := &exceptionInfo{fatal: true, message: "Contract violation: " + contract + ". " + errorMessage}
+				contract = ""
+				if !vm.propagate(&ObjInstance{class: ClassValue(StringValue("ContractViolation").object).class, failure: info}) {
+					return InterpretRuntimeError
+				}
+				continue
 			}
 			id, ok := vm.globals.intern(vm.failureKind)
 			if !ok || !vm.propagate(&ObjInstance{class: vm.globals.bindings[id].value.class, failure: &exceptionInfo{message: errorMessage}}) {

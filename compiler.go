@@ -67,17 +67,17 @@ type parser struct {
 // Function-local state must not leak across nested declarations. Scanner and
 // diagnostic state remain shared by the parser for the whole source file.
 type functionCompiler struct {
-	enclosing    *functionCompiler
-	function     *ObjFunction
-	chunk        *Chunk
-	locals       []local
-	scopeDepth   int
-	loop         *jumpTarget
-	rescue       *jumpTarget
-	handlerDepth int
-	initializer  bool
-	contracts    *functionContracts
-	clause       string // require, ensure or old while parsing an observation
+	enclosing   *functionCompiler
+	function    *ObjFunction
+	chunk       *Chunk
+	locals      []local
+	scopeDepth  int
+	loop        *jumpTarget
+	rescue      *jumpTarget
+	exits       []byte // Lexical order of OP_END_TRY and OP_EXIT_USE.
+	initializer bool
+	contracts   *functionContracts
+	clause      string // require, ensure or old while parsing an observation
 	// Constants have no stack slot, so they live apart from locals.
 	constants []namedConstant
 }
@@ -157,7 +157,7 @@ func compile(source string, chunk *Chunk, vm *VM, lint *globalLint) bool {
 	}
 	// Preserve the original single-expression mode when there is no semicolon.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenConst, TokenAssert, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry, TokenException, TokenRaise, TokenIgnore:
+	case TokenPrint, TokenVar, TokenConst, TokenAssert, TokenFun, TokenReturn, TokenClass, TokenLeftBrace, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry, TokenException, TokenRaise, TokenIgnore, TokenUse:
 	default:
 		p.parsePrecedence(precAssignment)
 		if !p.panicMode && p.current.Type == TokenEOF {
@@ -915,7 +915,7 @@ func (p *parser) synchronize() {
 			return
 		}
 		switch p.current.Type {
-		case TokenClass, TokenFun, TokenVar, TokenConst, TokenAssert, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenBegin, TokenRetry, TokenPrint, TokenReturn, TokenLeftBrace:
+		case TokenClass, TokenFun, TokenVar, TokenConst, TokenAssert, TokenFor, TokenIf, TokenSwitch, TokenWhile, TokenNext, TokenBegin, TokenRetry, TokenPrint, TokenReturn, TokenLeftBrace, TokenUse:
 			return
 		}
 		p.advance()
@@ -929,6 +929,10 @@ func (p *parser) statement() {
 		return
 	}
 	switch p.current.Type {
+	case TokenUse:
+		p.advance()
+		p.useStatement()
+		return
 	case TokenRaise:
 		p.advance()
 		p.raiseStatement()
@@ -1112,7 +1116,7 @@ func (p *parser) forStatement() {
 
 func (p *parser) loopBody(target int, keyword Token) {
 	outer := p.loop
-	p.loop = &jumpTarget{offset: target, localCount: len(p.locals), handlerDepth: p.handlerDepth}
+	p.loop = &jumpTarget{offset: target, localCount: len(p.locals), handlerDepth: len(p.exits)}
 	p.statement()
 	p.loop = outer
 	p.emitLoop(target, keyword)
@@ -1133,10 +1137,8 @@ func (p *parser) nextStatement() {
 
 func (p *parser) jumpBackTo(target jumpTarget, keyword Token) {
 	// Only this path leaves these scopes and handlers.
+	p.emitExits(target.handlerDepth, keyword.Line)
 	p.popLocals(target.localCount, keyword.Line)
-	for depth := p.handlerDepth; depth > target.handlerDepth; depth-- {
-		p.chunk.Write(OpEndTry, keyword.Line)
-	}
 	p.emitLoop(target.offset, keyword)
 }
 
@@ -1342,7 +1344,7 @@ func (p *parser) parsePrecedence(minimum precedence) {
 	}
 	// Leave statement boundaries for synchronization.
 	switch p.current.Type {
-	case TokenPrint, TokenVar, TokenConst, TokenAssert, TokenFun, TokenReturn, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry:
+	case TokenPrint, TokenVar, TokenConst, TokenAssert, TokenFun, TokenReturn, TokenClass, TokenIf, TokenSwitch, TokenWhile, TokenFor, TokenNext, TokenBegin, TokenRetry, TokenUse:
 		p.errorAt(p.current, "Expect expression.")
 		return
 	}

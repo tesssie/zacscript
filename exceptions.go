@@ -13,6 +13,8 @@ type exceptionInfo struct {
 	message string
 	cause   *ObjInstance
 	trace   []traceEntry
+	fatal   bool
+	cleanup []string
 }
 
 type traceEntry struct {
@@ -95,6 +97,43 @@ func (vm *VM) propagate(err *ObjInstance) bool {
 	}
 	for i := len(vm.handlers) - 1; i >= 0; i-- {
 		h := vm.handlers[i]
+		if h.resuming {
+			// A second failure escaped release. Keep the original identity and trace.
+			original := vm.Stack[h.stackTop].instance
+			if original != err {
+				original.failure.cleanup = append(original.failure.cleanup, fmt.Sprintf("%s: %s: %s", err.failure.trace[0], err.class.name.text, err.failure.message))
+				original.failure.cleanup = append(original.failure.cleanup, err.failure.cleanup...)
+				original.failure.fatal = original.failure.fatal || err.failure.fatal
+			}
+			err = original
+			continue
+		}
+		if h.managed {
+			if h.stackTop > vm.StackTop {
+				return false
+			}
+			// Suspend propagation while an ordinary method frame runs release.
+			// Keep a separate stack root in case release reassigns its argument.
+			vm.handlers = vm.handlers[:i+1]
+			vm.handlers[i].resuming = true
+			if len(vm.frames) > h.frames {
+				clear(vm.frames[h.frames:])
+				vm.frames = vm.frames[:h.frames]
+				owner := vm.frames[h.frames-1]
+				vm.Chunk, vm.IP = owner.chunk, owner.ip
+			}
+			vm.truncateStack(h.stackTop)
+			reason := Value{kind: instanceKind, instance: err}
+			vm.push(reason)
+			if message := vm.callRelease(h, reason); message != "" {
+				err.failure.cleanup = append(err.failure.cleanup, message)
+				continue
+			}
+			return true
+		}
+		if err.failure.fatal {
+			continue
+		}
 		for _, clause := range h.clauses {
 			matches := len(clause.filters) == 0
 			for _, id := range clause.filters {
@@ -129,11 +168,6 @@ func (vm *VM) propagate(err *ObjInstance) bool {
 	return false
 }
 
-func (vm *VM) reportError(message string) {
-	info := exceptionInfo{message: message, trace: vm.captureTrace()}
-	info.report("Runtime error")
-}
-
 func (info *exceptionInfo) report(label string) {
 	if len(info.trace) > 0 {
 		fmt.Fprintf(os.Stderr, "[line %d] ", info.trace[0].line)
@@ -143,5 +177,8 @@ func (info *exceptionInfo) report(label string) {
 		for _, entry := range info.trace {
 			fmt.Fprintln(os.Stderr, entry)
 		}
+	}
+	for _, message := range info.cleanup {
+		fmt.Fprintln(os.Stderr, "Cleanup failed:", message)
 	}
 }

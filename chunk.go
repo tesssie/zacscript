@@ -68,6 +68,9 @@ const OpFinishReturn byte = 59
 const OpException byte = 60
 const OpRaise byte = 61
 const OpRetry byte = 62
+const OpEnterUse byte = 63
+const OpRegisterUse byte = 64
+const OpExitUse byte = 65
 
 const maxLongOperand = 0xFFFFFF
 

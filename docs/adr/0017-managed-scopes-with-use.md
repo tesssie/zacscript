@@ -1,6 +1,6 @@
 # Manage resource lifetimes with `use`
 
-**Status** Proposed. Zacscript does not support `use` yet. This is the proposed alternative to the `defer` sketch in [ADR 0015](0015-add-structured-exceptions.md).
+**Status** Implemented. Run `go run . -test testdata/use.zac` for the [logging example](../../testdata/use.zac). This replaces the `defer` sketch in [ADR 0015](0015-add-structured-exceptions.md).
 
 ## Why I want `use`
 
@@ -86,7 +86,7 @@ Evaluate the manager expression once. Resolve and retain both bound methods befo
 
 Release nested contexts from the inside out. A return value from `release` never suppresses a failure. Only [explicit recovery](0015-add-structured-exceptions.md) can do that. If release fails during a normal exit, cancel the pending return or jump and propagate the failure. If another failure is already escaping, keep it primary and report cleanup failures alongside it. Continue releasing outer contexts in either case.
 
-[Contract checks](0014-add-function-contracts.md) can be disabled. Cleanup cannot. Check a function's postconditions after its managed scopes have closed successfully. A contract violation inside a scope must still trigger cleanup without becoming rescuable. Pass a non-`nil` failure description to `release` on that path; the precise representation needs agreement before implementation. Abrupt process termination and a broken VM are outside this guarantee.
+[Contract checks](0014-add-function-contracts.md) can be disabled. Cleanup cannot. Check a function's postconditions after its managed scopes have closed successfully. A contract violation inside a scope triggers cleanup with a failure whose `kind` is `"ContractViolation"`. It retains the original message and trace and bypasses rescue. Abrupt process termination and a broken VM are outside this guarantee.
 
 ## Why a transaction needs an extra decision
 
@@ -115,15 +115,15 @@ For the first transaction API, I'd require an explicit `tx.commit()` after both 
 
 `finally` can express arbitrary cleanup, but each caller still has to write it. I'd start with one construct and revisit general cleanup only when we find a case the protocol cannot express cleanly.
 
-## How I'd implement it in Zacscript
+## How Zacscript implements it
 
 1. **Parse the statement.** In the [scanner](../../scanner.go) and [compiler](../../compiler.go), recognise `use expression [as name] { ... }`. Reserving `use` breaks existing identifiers with that spelling. Keep `as`, `acquire` and `release` valid as ordinary names elsewhere. Give the optional binding the same scope as a block local.
-2. **Check the protocol before entry.** Follow [ADR 0016](0016-opinionated-compiler-and-safe-refactoring.md): reject a known invalid manager at compile time only when the compiler can prove it. For dynamic values, resolve callable `acquire()` and `release(error)` with normal method lookup, including delegation. Report a `TypeError` before acquisition if either is missing or has the wrong arity.
-3. **Record successful entry.** Emit managed-scope entry and exit instructions in the [chunk](../../chunk.go). In the [VM](../../vm.go), keep the bound release method, owning frame and scope depth until exit. Use ordinary call frames for both methods. Mark a cleanup as started before calling user code so a failing `release` cannot invoke itself again.
-4. **Unwind in lexical order.** Track the destination depth for `return`, `next` and [retry](../../rescue.go). Interleave cleanup with [exception handlers](../../exceptions.go) in nesting order. Today propagation discards frames and locals directly. First suspend that transfer, run only the cleanups it crosses, then resume it. A release failure must follow the handlers still in scope. Apply the same cleanup path before reporting an unrescuable contract violation.
-5. **Keep suspended work alive.** Include managers, bound methods, pending results and failures in [both collectors' root traversal](../../gc.go). Show entry and exit in `-trace`. `-check` must never call either method.
+2. **Check the protocol before entry.** Following [ADR 0016](0016-opinionated-compiler-and-safe-refactoring.md), the [compiler](../../use.go) rejects known non-instances. `OP_ENTER_USE` resolves both bound methods, including delegation, before calling `acquire()`. A missing method, wrong argument count or typed release parameter raises `TypeError` before entry. The release parameter must accept `nil` and any failure.
+3. **Record successful entry.** `OP_REGISTER_USE` runs only after `acquire()` returns. The [VM](../../vm.go) records the owning frame and stack position alongside rescue handlers. `OP_EXIT_USE` removes that entry before calling `release(nil)` so a failing release cannot invoke itself again.
+4. **Unwind in lexical order.** The compiler emits cleanup for the scopes crossed by `return`, `next` and [retry](../../rescue.go). [Exception propagation](../../exceptions.go) pauses at each managed scope, calls `release(error)` in an ordinary method frame and resumes the original failure when that frame returns.
+5. **Keep suspended work alive.** The saved release method, pending result and original failure stay on the VM stack where [both collectors](../../gc.go) already look. `-trace` shows the instructions and calls. `-check` never calls either method.
 
-## What I'd verify before accepting this design
+## Regression checks
 
 - Reproduce the logging leak with an empty list. Verify restoration after normal completion, early return and a raised exception, starting with both `true` and `false`.
 - Record nested events. Expect `enter A, enter B, exit B, exit A`. If B fails to acquire, only A releases. If B fails to release, A still releases once.
@@ -131,4 +131,4 @@ For the first transaction API, I'd require an explicit `tx.commit()` after both 
 - Return a value different from the manager, change the local binding and force garbage collection. Verify the original manager releases once and the saved result survives.
 - Check that a body failure survives a cleanup failure, an outer rescue sees the original trace, and contract failures bypass rescue without skipping cleanup.
 
-**Limit of this proposal:** `use` guarantees cleanup once the programmer enters the block. It cannot stop someone from calling `acquire()` directly or keeping a reference after release. I would keep constructors free of resource acquisition and postpone mandatory ownership rules until we have a concrete resource API to test them against.
+**Limit of this design:** `use` guarantees cleanup once the programmer enters the block. It cannot stop someone from calling `acquire()` directly or keeping a reference after release. I would keep constructors free of resource acquisition and postpone mandatory ownership rules until we have a concrete resource API to test them against.

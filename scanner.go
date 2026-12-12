@@ -67,6 +67,7 @@ const TokenIn TokenType = 58
 const TokenException TokenType = 59
 const TokenRaise TokenType = 60
 const TokenIgnore TokenType = 61
+const TokenUse TokenType = 62
 
 type Token struct {
 	Type   TokenType
@@ -443,6 +444,8 @@ func (s *Scanner) identifierType() TokenType {
 				return s.checkKeyword(2, 2, "ue", TokenTrue)
 			}
 		}
+	case 'u':
+		return s.checkKeyword(1, 2, "se", TokenUse)
 	case 'v':
 		return s.checkKeyword(1, 2, "ar", TokenVar)
 	case 'w':

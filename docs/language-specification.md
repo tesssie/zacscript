@@ -18,6 +18,7 @@ Start with the examples. Read the precise details and testing notes at the end w
 | [Types](#types) | Parameter and return types, inference, and when types are checked |
 | [Classes and objects](#classes-and-objects) | Classes, instances, initializers, methods and fields |
 | [Collections](#collections) | Lists, HashMaps, keys, membership and deletion |
+| [Managed scopes](#managed-scopes-with-use) | Automatic cleanup with `use`, `acquire()` and `release(error)` |
 | [Error handling](#error-handling) | Compile/runtime errors, `begin`, `rescue`, `retry` and `assert` |
 | [Function contracts](#function-contracts) | Optional `require` and `ensure` checks, `old` and `result` |
 | [Tests](#tests) | Tests in `///` comments and running them with `-test` |
@@ -106,7 +107,7 @@ These words belong to the language and cannot be ordinary variable names:
 and     assert  begin   case    class   const   default
 delegate else   exception false for     fun     if      ignore
 in      next    nil     or      print   raise   rescue  retry   return
-switch  this    true    var     while
+switch  this    true    use     var     while
 ```
 
 `super` is an ordinary identifier. `HashMap`, `len` and the other built-in names are ordinary names, not keywords. `continue`, `break`, `catch` and `throw` have no special statement meaning.
@@ -774,6 +775,40 @@ print first == HashMap();  // prints: false
 You can call a function or saved method stored in a map with `map[key](arguments)`. Maps do not yet have literals, iteration, a promised entry order, or comparison by contents.
 
 Rule references: **MAP-01, MAP-02, MAP-03, MAP-04, MAP-05**.
+
+## Managed scopes with `use`
+
+Turn on detailed logging temporarily. Even if a function returns from inside the block, the next operation sees the previous setting.
+
+```javascript
+class Settings { init() { this.verbose = false; } }
+class VerboseLogging {
+  init(settings) { this.settings = settings; }
+  acquire() {
+    this.previous = this.settings.verbose;
+    this.settings.verbose = true;
+    return this.settings;
+  }
+  release(error) { this.settings.verbose = this.previous; }
+}
+
+var settings = Settings();
+use VerboseLogging(settings) as active {
+  print active.verbose; // true
+}
+print settings.verbose; // false
+```
+
+`use` evaluates the manager once. It checks both methods before calling `acquire()`. The optional `as` name is local to the block and holds the result of `acquire()`. Omit `as active` when you don't need that result. `as` is still a normal name elsewhere.
+
+The compiler rejects known non-instance managers. At runtime, missing methods or wrong argument counts raise `TypeError` before acquisition. Leave the single parameter of `release(error)` untyped so it accepts `nil` and any failure. Methods may be delegated. Changing the local name or replacing a delegate cannot redirect the saved cleanup method.
+
+- If `acquire()` fails, the block never starts and this manager gets no `release` call.
+- After successful entry, `release(nil)` runs exactly once on normal completion or when `return`, `next` or `retry` leaves the block. A return expression runs before cleanup and postconditions run afterwards.
+- An escaping exception runs `release(error)` before an outer rescue. Recovery inside the block leaves the manager active. Contract violations pass a failure with `kind` equal to `"ContractViolation"` and still bypass rescue.
+- Nested managers release in reverse order. A release return value never suppresses a failure. A failing release cancels a normal exit. If an exception is already escaping, it stays primary and its unhandled diagnostic includes cleanup failures.
+
+`use` manages cleanup, not ownership. It cannot prevent a caller from keeping a reference or calling the methods directly. Run `go run . -test testdata/use.zac` for [examples](../testdata/use.zac) or see [ADR 0017](adr/0017-managed-scopes-with-use.md).
 
 ## Error handling
 

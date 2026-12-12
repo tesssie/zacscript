@@ -1,0 +1,53 @@
+// Inspect one batch without changing logging for the next batch.
+class Settings {
+    init(verbose) { this.verbose = verbose; }
+}
+
+class VerboseLogging {
+    init(settings) { this.settings = settings; }
+
+    acquire() {
+        this.previous = this.settings.verbose;
+        this.settings.verbose = true;
+        return this.settings;
+    }
+
+    release(error) {
+        this.settings.verbose = this.previous;
+    }
+}
+
+fun inspectOrder(settings, orders) {
+    ensure settings.verbose == old(settings.verbose);
+    use VerboseLogging(settings) as active {
+        assert active.verbose;
+        if (len(orders) == 0) return nil;
+        return orders[0];
+    }
+}
+
+fun afterFailure(previous) {
+    var settings = Settings(previous);
+    begin {
+        use VerboseLogging(settings) {
+            assert settings.verbose;
+            var orders = [];
+            print orders[0];
+        }
+    } rescue IndexError {
+        return settings.verbose;
+    }
+}
+
+/// assert inspectOrder(Settings(false), []) == nil;
+/// assert inspectOrder(Settings(true), [42]) == 42;
+/// assert afterFailure(false) == false;
+/// assert afterFailure(true) == true;
+
+var settings = Settings(false);
+use VerboseLogging(settings) as active {
+    print active.verbose; // true
+}
+print settings.verbose; // false
+print inspectOrder(settings, []); // nil
+print settings.verbose; // false

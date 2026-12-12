@@ -20,6 +20,10 @@ go run . testdata/exceptions.zac               # run the receipt example
 go run . -test testdata/exceptions.zac         # run its assertions
 ```
 
+## Managed scopes with `use`
+
+`use VerboseLogging(settings) as active { ... }` turns on detailed logging for one block. Zacscript calls `acquire()` on entry and `release(error)` on exit, even on an early return or an exception. `use` is now a reserved word. Run `go run . -test testdata/use.zac` or read the [managed scope example](docs/language-specification.md#managed-scopes-with-use).
+
 ## Testing the current language
 
 Use Go 1.27 or newer and run these commands from the repository root:
